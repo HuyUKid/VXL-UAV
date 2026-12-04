@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trình chiếu Tương tác: Khung bản tin, Tấn công &amp; AES-128-GCM (UAV-2)</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --inner: #0f172a; --border: #334155;
+      --fg: #f1f5f9; --muted: #94a3b8; --primary: #3b82f6; --primary-fg: #ffffff;
+      --success: #22c55e; --warning: #f59e0b; --error: #ef4444;
+      --c1: #38bdf8; --c2: #818cf8; --c3: #c084fc; --c4: #f472b6;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; line-height: 1.48; }
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+    .header h1 { margin: 0; font-size: 19px; font-weight: 700; }
+    .header p { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+    .tabs { display: inline-flex; padding: 4px; border-radius: 12px; background: var(--card); border: 1px solid var(--border); gap: 4px; flex-wrap: wrap; }
+    .tab-btn { padding: 7px 13px; border-radius: 8px; border: none; font-size: 12px; font-weight: 700; cursor: pointer; background: transparent; color: var(--muted); transition: all 0.18s; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 15px; display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .between { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .grid-7 { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+    @media (max-width: 820px) { .grid-3 { grid-template-columns: 1fr; } .grid-7 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .grid-2 { grid-template-columns: 1fr; } }
+    .btn { padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--inner); color: var(--fg); font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.16s; }
+    .btn:hover { opacity: 0.92; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-danger { background: var(--error); border-color: var(--error); color: #fff; }
+    .pill { padding: 4px 10px; border-radius: 999px; background: var(--inner); border: 1px solid var(--border); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+    .box { background: var(--inner); border: 1.5px solid var(--border); border-radius: 10px; padding: 11px; display: flex; flex-direction: column; gap: 7px; transition: all 0.22s; }
+    .subbox { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 9px; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+    input[type="text"], select { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 12px; }
+    .progress-track { width: 100%; height: 6px; border-radius: 999px; background: var(--inner); border: 1px solid var(--border); overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: var(--primary); transition: width 0.45s ease; }
+    .osi-col { background: var(--inner); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 7px; min-width: 0; }
+    .osi-layer { background: var(--card); border: 2px solid var(--border); border-radius: 9px; padding: 8px 10px; min-height: 70px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; transition: all 0.22s; }
+    .osi-blocks { display: flex; align-items: center; justify-content: center; gap: 5px; flex-wrap: wrap; }
+    .chip { padding: 3px 7px; border-radius: 5px; font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 700; border: 1.5px solid; }
+    .channel-track { position: relative; height: 46px; border-radius: 10px; background: var(--inner); border: 1px solid var(--border); display: flex; align-items: center; padding: 0 12px; overflow: hidden; }
+    .rf-line { width: 100%; border-top: 2px dashed var(--border); }
+    .hazard { position: absolute; left: 50%; transform: translateX(-50%); padding: 4px 10px; border-radius: 7px; background: var(--card); border: 1.5px solid var(--error); color: var(--error); font-weight: 700; font-size: 11.5px; z-index: 10; white-space: nowrap; }
+    .flying-pkt { position: absolute; top: 50%; transform: translateY(-50%); left: 2%; opacity: 0; padding: 5px 9px; border-radius: 7px; background: var(--primary); color: #fff; font-family: ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 700; white-space: nowrap; z-index: 20; transition: left 0.85s cubic-bezier(0.4,0,0.2,1), opacity 0.25s; }
+    @keyframes pulseGlow { 0%,100%{transform:scale(1);} 50%{transform:scale(1.015);} }
+    @keyframes shakeReject { 0%,100%{transform:translateX(0);} 20%{transform:translateX(-5px);} 40%{transform:translateX(5px);} 60%{transform:translateX(-4px);} 80%{transform:translateX(4px);} }
+    @keyframes slideL { 0%{opacity:0;transform:translateX(-14px);} 100%{opacity:1;transform:translateX(0);} }
+    @keyframes slideR { 0%{opacity:0;transform:translateX(14px);} 100%{opacity:1;transform:translateX(0);} }
+    @keyframes dropIn { 0%{opacity:0;transform:translateY(-8px);} 100%{opacity:1;transform:translateY(0);} }
+    @keyframes riseIn { 0%{opacity:0;transform:translateY(8px);} 100%{opacity:1;transform:translateY(0);} }
+    @keyframes peelOff { 0%{opacity:1;} 100%{opacity:0.32;transform:scale(0.92);} }
+    .card-active { animation: pulseGlow 1.15s ease-in-out infinite; }
+    .card-reject { animation: shakeReject 0.4s ease-in-out 1; }
+    .attach-l { animation: slideL 0.4s ease-out forwards; }
+    .attach-r { animation: slideR 0.4s ease-out forwards; }
+    .drop-in  { animation: dropIn 0.35s ease-out forwards; }
+    .rise-in  { animation: riseIn 0.35s ease-out forwards; }
+    .peeled   { animation: peelOff 0.45s ease forwards; text-decoration: line-through; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>Trình diễn Trực quan Giao thức Bảo mật UAV-2 (Overhead = 29 B)</h1>
+        <p>Chuyển lần lượt 3 thẻ khi thuyết trình: (1) Từng thành phần &amp; Kẻ tấn công → (2) Bên trong AES-128-GCM (CTR + AAD + GMAC) → (3) Animation OSI 2 cột.</p>
+      </div>
+      <div class="tabs">
+        <button data-tab="xray" class="tab-btn">1. Thành phần &amp; Tấn công</button>
+        <button data-tab="gcm" class="tab-btn">2. Bên trong AES-GCM (GMAC &amp; AAD)</button>
+        <button data-tab="osi" class="tab-btn">3. Animation OSI (↓ / ↑)</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: COMPONENT X-RAY & ATTACKER LAB -->
+    <div id="tab-xray" class="panel">
+      <div class="between">
+        <div>
+          <strong style="font-size:14.5px;">Bấm vào từng ô trong Khung 29 byte để xem Khái niệm, Cách kẻ tấn công phá &amp; Cách bảo vệ</strong>
+          <div class="muted" style="font-size:12px;">Có sẵn nút thử tấn công trực tiếp kèm số liệu đo thực tế trên 460 gói của hai mạch ESP32.</div>
+        </div>
+        <span class="pill">45 – 157 B ≤ 250 B (ESP-NOW v1.0)</span>
+      </div>
+
+      <div id="xray-bar" class="grid-7"></div>
+      <div id="xray-detail" class="grid-3"></div>
+
+      <div id="xray-sim" class="box" style="border-width:2px;">
+        <div class="between">
+          <strong id="xray-sim-title">🧪 Thử nghiệm trực tiếp</strong>
+          <div class="row">
+            <button id="btn-xray-attack" class="btn btn-danger">😈 Cho kẻ tấn công thử phá!</button>
+            <button id="btn-xray-reset" class="btn">↺ Gói sạch</button>
+            <button id="btn-xray-jump-osi" class="btn" style="border-color:var(--primary);color:var(--primary);">Xem trên tháp OSI →</button>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="subbox"><div class="muted" style="font-weight:700;margin-bottom:4px;">1. Gói gốc từ Ground Station</div><div id="xray-sim-before" class="mono"></div></div>
+          <div id="xray-sim-mid-box" class="subbox"><div class="muted" style="font-weight:700;margin-bottom:4px;">2. Hành động trên đường truyền</div><div id="xray-sim-mid" class="mono"></div></div>
+          <div id="xray-sim-after-box" class="subbox"><div class="muted" style="font-weight:700;margin-bottom:4px;">3. Phản ứng của UAV Simulator</div><div id="xray-sim-after" class="mono"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: INSIDE AES-128-GCM -->
+    <div id="tab-gcm" class="panel hidden">
+      <div class="between" style="padding-bottom:8px;border-bottom:1px solid var(--border);">
+        <div>
+          <strong style="font-size:14.5px;">Bên trong AES-128-GCM: Hai nhánh song song (AES-CTR mã hóa + GMAC xác thực AAD)</strong>
+          <div class="muted" style="font-size:12px;">Gõ lệnh mới, tăng SeqID (đổi Nonce), hoặc thử sửa AAD/Ciphertext để quan sát hiệu ứng tuyết lở trực tiếp!</div>
+        </div>
+        <button id="btn-gcm-play" class="btn btn-primary">▶ Chạy từng bước AES-GCM</button>
+      </div>
+
+      <div class="grid-3 box">
+        <div>
+          <div style="font-weight:700;margin-bottom:5px;">1. Gõ lệnh gốc (Plaintext):</div>
+          <input id="gcm-input-cmd" type="text" value="CMD=MOVE_FORWARD" maxlength="20" class="mono" style="width:100%;" />
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:5px;">2. Đổi Nonce (tăng SeqID với CÙNG lệnh):</div>
+          <div class="row">
+            <span id="gcm-seq-readout" class="pill" style="color:var(--c2);font-weight:700;">Sess=17, Seq=5</span>
+            <button id="btn-gcm-inc-seq" class="btn" style="border-color:var(--c2);color:var(--c2);">+1 SeqID (Đổi bản mã!)</button>
+          </div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:5px;">3. 😈 Thử sửa gói giữa đường (Test GMAC):</div>
+          <div class="row">
+            <button data-tamper="none" class="btn gcm-tbtn">✔ Sạch</button>
+            <button data-tamper="aad" class="btn gcm-tbtn">🔓 Sửa AAD</button>
+            <button data-tamper="ciph" class="btn gcm-tbtn">🕵️ Sửa Cipher</button>
+            <button data-tamper="key" class="btn gcm-tbtn">🔑 Sai khóa</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="box" style="flex-direction:row;align-items:center;">
+        <span>💡</span>
+        <span id="gcm-narrator-text"><strong>AES-128-GCM</strong> = <strong>Nhánh 1 (AES-128-CTR)</strong> để giấu nội dung + <strong>Nhánh 2 (GMAC / GHASH)</strong> để đúc con dấu 16 B bảo vệ cả <strong>Header AAD</strong> lẫn <strong>Ciphertext</strong>.</span>
+      </div>
+
+      <div class="grid-2">
+        <!-- Branch 1: CTR -->
+        <div id="gcm-branch-ctr" class="box" style="border-width:2px;">
+          <div class="between" style="padding-bottom:6px;border-bottom:1px solid var(--border);">
+            <strong style="color:var(--success);font-size:13.5px;">NHÁNH 1 · MÃ HÓA (AES-128-CTR)</strong>
+            <span class="pill" style="color:var(--success);border-color:var(--success);">Chống nghe lén</span>
+          </div>
+          <div class="subbox">
+            <div class="muted" style="font-weight:700;">Bước 1A · Ghép Nonce (12 B) + Counter (4 B) = 16 B</div>
+            <div id="ctr-nonce-block" class="mono" style="color:var(--c2);font-weight:700;margin-top:4px;"></div>
+          </div>
+          <div class="muted" style="text-align:center;font-weight:700;">↓ đưa qua hàm AES-128 với Khóa bí mật PSK (16 B)</div>
+          <div class="subbox">
+            <div class="muted" style="font-weight:700;">Bước 1B · Sinh chuỗi khóa giả ngẫu nhiên (Keystream)</div>
+            <div id="ctr-keystream" class="mono" style="color:var(--primary);font-weight:700;margin-top:4px;"></div>
+            <div class="muted" style="font-size:11.5px;margin-top:2px;">Chỉ cần tăng SeqID thêm 1, Keystream này đổi mới hoàn toàn!</div>
+          </div>
+          <div class="muted" style="text-align:center;font-weight:700;">↓ Phép toán XOR (⊕) từng byte với Plaintext</div>
+          <div class="subbox" style="border:2px solid var(--success);">
+            <div class="between mono"><span class="muted">Plaintext :</span><strong id="ctr-plain-hex"></strong></div>
+            <div class="between mono"><span class="muted">⊕ Keystream:</span><strong id="ctr-ks-short" style="color:var(--primary);"></strong></div>
+            <div class="between mono" style="padding-top:5px;margin-top:5px;border-top:1px solid var(--border);"><strong style="color:var(--success);">= Ciphertext:</strong><strong id="ctr-ciph-hex" style="color:var(--success);"></strong></div>
+          </div>
+        </div>
+
+        <!-- Branch 2: GMAC -->
+        <div id="gcm-branch-gmac" class="box" style="border-width:2px;">
+          <div class="between" style="padding-bottom:6px;border-bottom:1px solid var(--border);">
+            <strong style="color:var(--warning);font-size:13.5px;">NHÁNH 2 · XÁC THỰC (GMAC / GHASH)</strong>
+            <span class="pill" style="color:var(--warning);border-color:var(--warning);">Chống sửa AAD &amp; Cipher</span>
+          </div>
+          <div class="subbox">
+            <div class="muted" style="font-weight:700;">Bước 2A · Khóa băm nội bộ H = AES_PSK(00...00)</div>
+            <div id="gmac-h-key" class="mono" style="color:var(--error);font-weight:700;margin-top:4px;"></div>
+            <div class="muted" style="font-size:11.5px;margin-top:2px;">Không có khóa PSK → kẻ tấn công không thể tính ra H!</div>
+          </div>
+          <div class="muted" style="text-align:center;font-weight:700;">↓ Nhân trường hữu hạn GHASH(H) nối tiếp AAD → Ciphertext</div>
+          <div class="subbox mono">
+            <div class="between"><span style="color:var(--c3);">① Nạp Header AAD (9 B):</span><strong id="gmac-aad-val"></strong></div>
+            <div class="between"><span style="color:var(--success);">② Nạp Ciphertext (L B):</span><strong id="gmac-ciph-val"></strong></div>
+            <div class="between" style="padding-top:5px;margin-top:5px;border-top:1px solid var(--border);"><span class="muted">→ Kết quả GHASH:</span><strong id="gmac-ghash-out"></strong></div>
+          </div>
+          <div class="muted" style="text-align:center;font-weight:700;">↓ XOR với E_PSK(Nonce || 1) → Đúc GCM Tag 16 B</div>
+          <div id="gmac-verify-box" class="subbox mono" style="border-width:2px;">
+            <div class="between"><span class="muted">Tag GS đúc (gửi đi):</span><strong id="gmac-tag-tx" style="color:var(--warning);"></strong></div>
+            <div class="between"><span class="muted">Tag UAV tính lại  :</span><strong id="gmac-tag-rx"></strong></div>
+            <div id="gmac-verdict" style="font-family:inherit;font-weight:700;padding-top:6px;margin-top:6px;border-top:1px solid var(--border);"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: SIDE-BY-SIDE OSI ANIMATION -->
+    <div id="tab-osi" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="panel">
+        <div class="row">
+          <span class="muted" style="font-weight:700;">Chọn kịch bản:</span>
+          <button data-sc="normal" class="btn sc-btn">✅ 1. Gửi hợp lệ</button>
+          <button data-sc="crc" class="btn sc-btn">🌧️ 2. Nhiễu 1 bit (CRC)</button>
+          <button data-sc="replay" class="btn sc-btn">🔁 3. Phát lại (Replay)</button>
+          <button data-sc="tamper_ciph" class="btn sc-btn">🕵️ 4. Sửa lệnh + CRC đúng</button>
+          <button data-sc="tamper_aad" class="btn sc-btn">🔓 5. Sửa AAD (Seq=999)</button>
+        </div>
+        <div class="between" style="padding-top:8px;border-top:1px solid var(--border);">
+          <div class="row">
+            <button id="btn-play" class="btn btn-primary">▶ Chạy Animation</button>
+            <button id="btn-prev" class="btn">⏮ Lùi</button>
+            <button id="btn-next" class="btn">⏭ Tiếp</button>
+            <button id="btn-reset" class="btn">↺ Làm lại</button>
+          </div>
+          <div class="row">
+            <span class="muted">Tốc độ:</span>
+            <select id="speed-sel"><option value="2600">Chậm (trình bày)</option><option value="1650" selected>Vừa phải</option><option value="950">Nhanh</option></select>
+            <span id="step-badge" class="pill">Bước 0 / 8</span>
+          </div>
+        </div>
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <div class="box" style="flex-direction:row;align-items:flex-start;">
+          <span id="narrator-icon" style="font-size:18px;">🎓</span>
+          <div><strong id="narrator-title">Sẵn sàng mô phỏng</strong><div id="narrator-text" class="muted">Bấm ▶ Chạy Animation để xem đóng gói đi xuống &amp; bóc tách đi lên.</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="between">
+          <strong style="font-size:14.5px;">🧱 Mô hình OSI — Đóng gói đi xuống (↓) &amp; Bóc tách đi lên (↑)</strong>
+          <span id="replay-ledger" class="pill">📒 Sổ UAV: <strong>last_sess=1, last_seq=4</strong></span>
+        </div>
+
+        <div class="grid-2">
+          <div class="osi-col">
+            <div class="between" style="padding-bottom:6px;border-bottom:1px solid var(--border);"><strong>📤 Ground Station (Đi xuống ↓)</strong><span class="mono muted">Gắn vỏ</span></div>
+            <div id="osi-gs-4" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 4 · Ứng dụng</span><span class="mono">16 B</span></div><div id="osi-gs-4-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↓ mã hóa AES-GCM + AAD &amp; Tag</div>
+            <div id="osi-gs-3" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 3 · AES-128-GCM</span><span class="mono">41 B</span></div><div id="osi-gs-3-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↓ gắn SOF đầu &amp; CRC-16 cuối</div>
+            <div id="osi-gs-2" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 2 · Framing &amp; CRC</span><span class="mono">45 B</span></div><div id="osi-gs-2-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↓ bọc ESP-NOW MAC</div>
+            <div id="osi-gs-1" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 1 · ESP-NOW</span><span class="mono">Ch 1</span></div><div id="osi-gs-1-blocks" class="osi-blocks"></div></div>
+          </div>
+
+          <div class="osi-col">
+            <div class="between" style="padding-bottom:6px;border-bottom:1px solid var(--border);"><strong>📥 UAV Simulator (Đi lên ↑)</strong><span class="mono muted">Bóc vỏ</span></div>
+            <div id="osi-uav-4" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 4 · Thực thi (Lớp 4)</span><span id="osi-uav-4-tag" class="mono">Chờ</span></div><div id="osi-uav-4-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↑ xác thực OK → giải mã DATA</div>
+            <div id="osi-uav-3" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 3 · Replay &amp; GCM (L2–L3)</span><span id="osi-uav-3-tag" class="mono">Chờ</span></div><div id="osi-uav-3-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↑ CRC khớp → bóc SOF &amp; CRC</div>
+            <div id="osi-uav-2" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 2 · Kiểm CRC (Lớp 1)</span><span id="osi-uav-2-tag" class="mono">Chờ</span></div><div id="osi-uav-2-blocks" class="osi-blocks"></div></div>
+            <div class="muted" style="text-align:center;font-size:11.5px;">↑ đúng MAC GS → bóc MAC</div>
+            <div id="osi-uav-1" class="osi-layer"><div class="between muted" style="font-size:11.5px;font-weight:700;"><span>Tầng 1 · Thu ESP-NOW</span><span id="osi-uav-1-tag" class="mono">Chờ</span></div><div id="osi-uav-1-blocks" class="osi-blocks"></div></div>
+          </div>
+        </div>
+
+        <div class="between"><strong>📡 Sóng ESP-NOW (GS Tầng 1 ──► UAV Tầng 1)</strong><span id="channel-event-badge" class="pill muted">Chờ phát sóng...</span></div>
+        <div class="channel-track">
+          <div class="rf-line"></div>
+          <div id="channel-hazard" class="hazard hidden"></div>
+          <div id="flying-pkt" class="flying-pkt"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLORS = {
+      c1: { fg: '#38bdf8', bg: 'rgba(56,189,248,0.14)' }, c2: { fg: '#818cf8', bg: 'rgba(129,140,248,0.14)' },
+      c3: { fg: '#c084fc', bg: 'rgba(192,132,252,0.14)' }, c4: { fg: '#f472b6', bg: 'rgba(244,114,182,0.14)' },
+      ok: { fg: '#22c55e', bg: 'rgba(34,197,94,0.14)' }, warn: { fg: '#f59e0b', bg: 'rgba(245,158,11,0.16)' },
+      err: { fg: '#ef4444', bg: 'rgba(239,68,68,0.16)' }, muted: { fg: '#94a3b8', bg: 'rgba(148,163,184,0.14)' }
+    };
+
+    function switchTab(name) {
+      ['xray', 'gcm', 'osi'].forEach(t => document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name));
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        const on = btn.dataset.tab === name;
+        btn.style.background = on ? 'var(--primary)' : 'transparent';
+        btn.style.color = on ? '#fff' : 'var(--muted)';
+      });
+    }
+    document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+    // ================= TAB 1 =================
+    const XRAY_FIELDS = [
+      { id: 'sof', label: 'SOF', size: '2 B', offset: 'Byte 0..1', tone: 'c1', osiSc: 'crc',
+        concept: 'Cờ đồng bộ đầu khung (Start of Frame), cố định 0xAA 0x55 (dãy bit 10101010 01010101 xen kẽ để tránh trùng nhiễu).',
+        spec: '• Vị trí: 2 byte đầu tiên\n• Giá trị chuẩn: AA 55\n• Tầng kiểm tra: Lớp 1 (~9.1 µs)',
+        attack: '😈 Tấn công gói rác / Fuzzing hoặc nhiễu lệch đầu khung: Nếu thiếu SOF, UAV dễ đọc nhầm tín hiệu lạc trên kênh Wi-Fi 2.4 GHz làm dữ liệu điều khiển.',
+        defense: '🛡️ UAV kiểm tra ngay raw[0]==0xAA && raw[1]==0x55. Sai là hủy trong ~9 µs (nhanh gấp 42 lần AES-GCM) — đo thật chặn 20/20 ca BAD_SOF.',
+        simBefore: 'SOF = AA 55 | Sess=17 | Seq=5 | Len=16 | ...', simCleanMid: 'Sóng sạch → 2 byte đầu giữ nguyên AA 55',
+        simCleanAfter: '✔ Lớp 1: Nhận diện đúng đầu khung UAV-2 → Đi tiếp',
+        simAtkMid: '😈 Kẻ gian gửi gói rác đổi SOF: AA 55 → FF 55!', simAtkAfter: '🛑 Lớp 1 chặn tức thì (~9.1 µs): BAD_SOF — Không chạy giải mã!' },
+      { id: 'sess', label: 'SessionID', size: '4 B', offset: 'Byte 2..5', tone: 'c2', osiSc: 'replay',
+        concept: 'Mã định danh phiên làm việc lưu bền vững trong bộ nhớ NVS. Mỗi lần Ground Station khởi động lại, SessionID tự tăng +1.',
+        spec: '• Kích thước: 4 byte (Little-Endian)\n• Lưu trong NVS (không mất khi tắt điện)\n• Tham gia ghép Nonce 12 B & AAD 9 B',
+        attack: '😈 Replay xuyên phiên (sau khi reset): Khi GS tắt bật lại, SeqID quay về 1. Kẻ gian phát lại gói cũ của phiên trước (Session=16) hoặc lợi dụng trùng Nonce phá AES-GCM!',
+        defense: '🛡️ SessionID tự tăng lên 17 (NVS) giúp Nonce không bao giờ trùng; UAV nhớ last_sess=17 nên chặn sạch 33/33 ca REPLAY_OLD_SESSION ở Lớp 2!',
+        simBefore: 'SessionID = 17 | SeqID = 5 | Nonce = [17, 5, "UAV2"]', simCleanMid: 'Gói thuộc phiên mới nhất (Session=17)',
+        simCleanAfter: '✔ Lớp 2: Session=17 khớp phiên hiện tại → Đi tiếp',
+        simAtkMid: '😈 Kẻ gian phát lại gói từng ghi âm ở phiên cũ (Session=16)!', simAtkAfter: '🛑 Lớp 2 chặn ngay (~98 µs): Session 16 < 17 → REPLAY_DETECTED!' },
+      { id: 'seq', label: 'SeqID', size: '4 B', offset: 'Byte 6..9', tone: 'c3', osiSc: 'replay',
+        concept: 'Số thứ tự tăng đơn điệu (1, 2, 3...) cho từng gói lệnh trong cùng một phiên (chứa tới hơn 4 tỷ gói).',
+        spec: '• Kích thước: 4 byte (Little-Endian)\n• Ghép cùng SessionID tạo Nonce 12 B\n• Khóa chống sửa bằng Header AAD',
+        attack: '😈 Tấn công phát lại (Replay Attack) & Khóa sổ (DoS): Ghi âm gói hợp lệ rồi phát lặp 100 lần; hoặc sửa giả SeqID=999 hòng làm UAV nhảy sổ từ chối gói thật!',
+        defense: '🛡️ Lớp 2 chặn 100/100 gói Seq <= last_seq (~99.7 µs). Riêng gói sửa giả Seq+500 bị Lớp 3 (AAD + GCM Tag) chặn 25/25 ca và sổ Replay giữ nguyên!',
+        simBefore: 'SessionID = 17 | SeqID = 5 | Sổ UAV: last_seq = 4', simCleanMid: 'Gói mới Seq=5 bay sang UAV bình thường',
+        simCleanAfter: '✔ Lớp 2: 5 > 4 → Qua AES OK → Lớp 4 cập nhật last_seq = 5',
+        simAtkMid: '😈 Kẻ gian phát lại bản ghi gói cũ Seq=4 (hoặc Seq=5 đã chạy)!', simAtkAfter: '🛑 Lớp 2 chặn ngay (~98 µs): Seq <= last_seq → REPLAY_DETECTED!' },
+      { id: 'len', label: 'Len', size: '1 B', offset: 'Byte 10', tone: 'c4', osiSc: 'tamper_aad',
+        concept: 'Khai báo chính xác độ dài vùng dữ liệu ứng dụng (Payload / Ciphertext), hợp lệ trong khoảng 16..128 byte.',
+        spec: '• Kích thước: 1 byte (16..128 B)\n• Khóa chặt trong Header AAD 9 B\n• Ràng buộc: frame_len == 29 + Len',
+        attack: '😈 Tấn công tràn bộ đệm (Buffer Overflow / Malformed Frame): Ghi Len=200 (>128), hoặc gửi gói cắt cụt thiếu byte / thừa byte rác để làm crash mạch UAV!',
+        defense: '🛡️ Lớp 1 kiểm tra 16 <= Len <= 128 VÀ raw_len == 29 + Len trước khi đọc buffer → chặn 60/60 ca gói cụt/thừa/quá cỡ trong ~9.1 µs!',
+        simBefore: 'Payload Len = 16 B | Tổng khung = 29 + 16 = 45 B', simCleanMid: 'Khung 45 B nguyên vẹn khớp Len = 16 B',
+        simCleanAfter: '✔ Lớp 1: 45 == 29 + 16 (hợp lệ, an toàn bộ nhớ) → Đi tiếp',
+        simAtkMid: '😈 Kẻ gian sửa Len=200 (hoặc cắt cụt khung còn 39 B thiếu 6 byte)!', simAtkAfter: '🛑 Lớp 1 chặn tức thì (~9.1 µs): BAD_LENGTH — An toàn RAM!' },
+      { id: 'ciph', label: 'Ciphertext', size: '16–128 B', offset: 'Byte 11..10+L', tone: 'ok', osiSc: 'tamper_ciph',
+        concept: 'Dữ liệu lệnh gốc (hoặc cảm biến góc nghiêng sau này) sau khi đã được mã hóa kín bằng nhánh AES-128-CTR của AES-128-GCM.',
+        spec: '• Kích thước: 16, 32, 64 hoặc 128 B\n• Byte[0]: 0x01 Lệnh | 0x02 Cảm biến\n• Tổng mật mã 2 đầu chỉ ~0.98 – 1.26 ms',
+        attack: '😈 Nghe lén thụ động (Eavesdropping): Kẻ gian bật 1 board ESP32 khác thu sóng Kênh 1 để đọc trộm toàn bộ lệnh bay và thông số UAV!',
+        defense: '🛡️ Dữ liệu bị trộn bằng Keystream từ (Khóa PSK + Nonce 12 B) thành hex ngẫu nhiên (3B 53 A9 7B...). Không có khóa PSK thì chịu chết không đọc được!',
+        simBefore: 'Plaintext: [01] "CMD=MOVE_FORWARD" → Cipher: 3B 53 A9 7B...', simCleanMid: 'Kẻ nghe lén trên sóng chỉ thấy 3B 53 A9 7B... (vô nghĩa)',
+        simCleanAfter: '✔ UAV có khóa PSK → Giải mã ra đúng "CMD=MOVE_FORWARD" (~320 µs)',
+        simAtkMid: '😈 Kẻ gian dùng khóa sai 1 bit cố giải mã hoặc giả mạo trạm gửi lệnh!', simAtkAfter: '🛑 Lớp 3 chặn 25/25 ca AUTH_FAILED (~491 µs) & xóa sạch bộ đệm!' },
+      { id: 'tag', label: 'GCM Tag', size: '16 B', offset: 'Byte 11+L..26+L', tone: 'warn', osiSc: 'tamper_ciph',
+        concept: 'Thẻ xác thực mật mã 128-bit đúc bởi GMAC/GHASH từ Khóa PSK, Nonce, Header AAD (9 B) và Ciphertext.',
+        spec: '• Kích thước: 16 byte (128-bit NIST)\n• Khóa chặt cả Header AAD lẫn Ciphertext\n• Chỉ người có PSK mới đúc được Tag đúng',
+        attack: '😈 Tấn công sửa gói + tính lại CRC mới (MITM Tampering): Sửa Ciphertext (hoặc sửa SeqID trên AAD) rồi TỰ TÍNH LẠI mã CRC-16 mới để đánh lừa Lớp 1!',
+        defense: '🛡️ Gói giả lọt qua CRC nhưng không thể tính lại GCM Tag vì thiếu PSK → Lớp 3 phát hiện vỡ Tag, chặn 100/100 ca AUTH_FAILED & giữ nguyên sổ Replay!',
+        simBefore: 'Cipher: 3B 53... | Tag: 4C 71 1A 5F... | CRC: 0xE13D', simCleanMid: 'Gói nguyên vẹn → Tag & AAD không bị đụng chạm',
+        simCleanAfter: '✔ Lớp 3: GMAC tính lại khớp 100% Tag 16 B → Giải mã thành công!',
+        simAtkMid: '😈 Kẻ gian sửa Cipher 3B→C4 VÀ tự tính lại CRC mới = 0x9921 (lừa được CRC)!', simAtkAfter: '🛑 Lớp 1 bị lừa, nhưng Lớp 3 bắt sống (~295 µs): AUTH_FAILED (Vỡ GCM Tag)!' },
+      { id: 'crc', label: 'CRC-16', size: '2 B', offset: 'Byte 27+L..28+L', tone: 'err', osiSc: 'crc',
+        concept: 'Mã kiểm lỗi dư vòng chuẩn CRC-16/CCITT-FALSE (đa thức 0x1021, khởi tạo 0xFFFF), tính từ SOF đến hết GCM Tag.',
+        spec: '• Kích thước: 2 byte cuối (Little-Endian)\n• Chống nhiễu sóng tự nhiên (thiên tai)\n• KHÔNG phải lớp bảo mật chống attacker!',
+        attack: '🌧️ Nhiễu sóng Wi-Fi 2.4 GHz (lỗi 1 bit hoặc chùm 3 byte): Nếu không có CRC lọc sớm ở Lớp 1, mọi gói hỏng đều phải chạy AES tốn CPU gấp 4.5 lần!',
+        defense: '🛡️ Lớp 1 tính lại CRC cực nhanh (~46–143 µs, tiết kiệm ~78% CPU so với AES-GCM) → chặn 100/100 ca lỗi 1 bit / chùm 3 byte / lỗi Tag / lỗi Checksum!',
+        simBefore: 'Toàn khung 43 B (SOF → Tag) → CRC-16 = 0xE13D', simCleanMid: 'Đường truyền ổn định (RSSI -13 dBm) → 0 bit lỗi',
+        simCleanAfter: '✔ Lớp 1: CRC tính lại == 0xE13D → Đẩy lên Lớp 2',
+        simAtkMid: '🌧️ Nhiễu sóng đảo 1 bit trong khung (CRC cũ vẫn là 0xE13D)!', simAtkAfter: '🛑 Lớp 1 chặn ngay (~46 µs): CRC tính lại 0x5A02 ≠ 0xE13D → CRC_ERROR!' }
+    ];
+
+    let selectedXrayId = 'tag', xrayAttacked = false;
+
+    function renderXray() {
+      const bar = document.getElementById('xray-bar'); bar.innerHTML = '';
+      XRAY_FIELDS.forEach(f => {
+        const c = COLORS[f.tone], active = f.id === selectedXrayId;
+        const btn = document.createElement('button');
+        btn.className = 'btn mono';
+        btn.style.cssText = `padding:9px 6px;border-width:2px;display:flex;flex-direction:column;align-items:center;gap:2px;border-color:${active ? c.fg : 'var(--border)'};background:${active ? c.bg : 'var(--inner)'};`;
+        btn.innerHTML = `<span style="color:${c.fg};font-weight:800;">${f.label}</span><span class="muted" style="font-size:10.5px;">${f.size}</span>`;
+        btn.addEventListener('click', () => { selectedXrayId = f.id; xrayAttacked = false; renderXray(); });
+        bar.appendChild(btn);
+      });
+
+      const cur = XRAY_FIELDS.find(f => f.id === selectedXrayId), c = COLORS[cur.tone];
+      document.getElementById('xray-detail').innerHTML = `
+        <div class="box"><strong style="color:${c.fg};font-size:13.5px;">📌 1. ${cur.label} (${cur.size} · ${cur.offset})</strong><div>${cur.concept}</div><div class="subbox mono muted" style="white-space:pre-line;font-size:11.5px;">${cur.spec}</div></div>
+        <div class="box" style="border-color:rgba(239,68,68,0.45);"><strong style="color:var(--error);font-size:13.5px;">😈 2. Kẻ tấn công / Sự cố tấn công thế nào?</strong><div>${cur.attack}</div></div>
+        <div class="box" style="border-color:rgba(34,197,94,0.45);"><strong style="color:var(--success);font-size:13.5px;">🛡️ 3. Tác dụng bảo vệ &amp; Minh chứng đo thật</strong><div>${cur.defense}</div></div>
+      `;
+
+      document.getElementById('xray-sim-title').textContent = `🧪 Mô phỏng trực tiếp trên trường: ${cur.label} (${cur.size})`;
+      document.getElementById('xray-sim-before').textContent = cur.simBefore;
+      const simWrap = document.getElementById('xray-sim'), midBox = document.getElementById('xray-sim-mid-box'), aftBox = document.getElementById('xray-sim-after-box');
+      const midEl = document.getElementById('xray-sim-mid'), aftEl = document.getElementById('xray-sim-after');
+      simWrap.classList.remove('card-reject');
+      if (xrayAttacked) {
+        simWrap.style.borderColor = 'var(--error)'; midBox.style.borderColor = 'var(--error)'; aftBox.style.borderColor = 'var(--error)';
+        midEl.style.color = 'var(--error)'; aftEl.style.color = 'var(--error)';
+        midEl.textContent = cur.simAtkMid; aftEl.textContent = cur.simAtkAfter;
+        void simWrap.offsetWidth; simWrap.classList.add('card-reject');
+      } else {
+        simWrap.style.borderColor = 'var(--success)'; midBox.style.borderColor = 'var(--border)'; aftBox.style.borderColor = 'var(--success)';
+        midEl.style.color = 'var(--fg)'; aftEl.style.color = 'var(--success)';
+        midEl.textContent = cur.simCleanMid; aftEl.textContent = cur.simCleanAfter;
+      }
+    }
+
+    document.getElementById('btn-xray-attack').addEventListener('click', () => { xrayAttacked = true; renderXray(); });
+    document.getElementById('btn-xray-reset').addEventListener('click', () => { xrayAttacked = false; renderXray(); });
+    document.getElementById('btn-xray-jump-osi').addEventListener('click', () => {
+      const cur = XRAY_FIELDS.find(f => f.id === selectedXrayId);
+      switchTab('osi'); stopAuto(); currentScKey = cur.osiSc; step = 0; renderOsiPage(); startAuto();
+    });
+
+    // ================= TAB 2: AES-GCM =================
+    function mixBytes(seedStr, outLen) {
+      let h1 = 0x811c9dc5, h2 = 0x2b7e1516;
+      for (let i = 0; i < seedStr.length; i++) {
+        h1 ^= seedStr.charCodeAt(i); h1 = Math.imul(h1, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (seedStr.charCodeAt(i) + i * 31), 0x85ebca6b) >>> 0;
+      }
+      const out = [];
+      for (let i = 0; i < outLen; i++) {
+        h1 = Math.imul(h1 ^ (h2 >>> 13) ^ (i * 0x9e3779b1), 0x27d4eb2d) >>> 0;
+        h2 = Math.imul(h2 ^ (h1 >>> 15) ^ (i * 0x165667b1), 0x1b873593) >>> 0;
+        out.push(((h1 ^ h2) >>> ((i % 4) * 8)) & 0xFF);
+      }
+      return out;
+    }
+    function toHex(arr, max = 8) { return arr.slice(0, max).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' '); }
+
+    let gcmSeq = 5, gcmTamper = 'none', gcmAnimTimer = null;
+    function renderGcm() {
+      const cmd = (document.getElementById('gcm-input-cmd').value || 'CMD=START').slice(0, 16);
+      const plainBytes = Array.from(cmd).map(c => c.charCodeAt(0));
+      while (plainBytes.length < 8) plainBytes.push(0x00);
+
+      document.getElementById('gcm-seq-readout').textContent = `Sess=17, Seq=${gcmSeq}`;
+      document.querySelectorAll('.gcm-tbtn').forEach(btn => {
+        const on = btn.dataset.tamper === gcmTamper, bad = btn.dataset.tamper !== 'none';
+        btn.style.background = on ? (bad ? 'var(--error)' : 'var(--success)') : 'var(--card)';
+        btn.style.borderColor = on ? (bad ? 'var(--error)' : 'var(--success)') : 'var(--border)';
+        btn.style.color = on ? '#fff' : 'var(--fg)';
+      });
+
+      const psk = 'PSK_REAL_2B7E1516';
+      const ks = mixBytes(`${psk}|NONCE|17|${gcmSeq}`, 8);
+      const ciphTx = plainBytes.slice(0, 8).map((b, i) => b ^ ks[i]);
+      document.getElementById('ctr-nonce-block').textContent = `Sess=17 | Seq=${gcmSeq} | "UAV2" | Ctr=0x02`;
+      document.getElementById('ctr-keystream').textContent = `${toHex(ks, 8)} ... (16 B)`;
+      document.getElementById('ctr-plain-hex').textContent = `${toHex(plainBytes, 6)} ("${cmd.slice(0, 10)}")`;
+      document.getElementById('ctr-ks-short').textContent = `${toHex(ks, 6)} ...`;
+      document.getElementById('ctr-ciph-hex').textContent = `${toHex(ciphTx, 6)} ...`;
+
+      const H_tx = mixBytes(`${psk}|H_ZERO_BLOCK`, 6), aadTx = `Sess=17, Seq=${gcmSeq}, Len=16`;
+      const ghTx = mixBytes(`GHASH|${toHex(H_tx,6)}|${aadTx}|${toHex(ciphTx,8)}`, 6);
+      const tagTx = mixBytes(`TAG|${psk}|${gcmSeq}|${toHex(ghTx,6)}`, 6);
+
+      let rxPsk = psk, rxAad = aadTx, rxCiph = [...ciphTx];
+      if (gcmTamper === 'aad') rxAad = `Sess=17, Seq=999 (!), Len=16`;
+      if (gcmTamper === 'ciph') rxCiph[0] ^= 0xFF;
+      if (gcmTamper === 'key') rxPsk = 'PSK_WRONG_2A7E1516';
+
+      const H_rx = mixBytes(`${rxPsk}|H_ZERO_BLOCK`, 6);
+      const ghRx = mixBytes(`GHASH|${toHex(H_rx,6)}|${rxAad}|${toHex(rxCiph,8)}`, 6);
+      const tagRx = mixBytes(`TAG|${rxPsk}|${gcmSeq}|${toHex(ghRx,6)}`, 6);
+      const ok = toHex(tagTx, 6) === toHex(tagRx, 6);
+
+      document.getElementById('gmac-h-key').textContent = `H = ${toHex(H_rx, 6)} ... (16 B)`;
+      document.getElementById('gmac-aad-val').textContent = rxAad;
+      document.getElementById('gmac-aad-val').style.color = gcmTamper === 'aad' ? 'var(--error)' : 'var(--c3)';
+      document.getElementById('gmac-ciph-val').textContent = `${toHex(rxCiph, 6)} ...`;
+      document.getElementById('gmac-ciph-val').style.color = gcmTamper === 'ciph' ? 'var(--error)' : 'var(--success)';
+      document.getElementById('gmac-ghash-out').textContent = `${toHex(ghRx, 6)} ...`;
+      document.getElementById('gmac-tag-tx').textContent = `${toHex(tagTx, 6)} ...`;
+      document.getElementById('gmac-tag-rx').textContent = `${toHex(tagRx, 6)} ...`;
+
+      const vBox = document.getElementById('gmac-verify-box'), vText = document.getElementById('gmac-verdict');
+      vBox.classList.remove('card-reject');
+      if (ok) {
+        vBox.style.borderColor = 'var(--success)'; document.getElementById('gmac-tag-rx').style.color = 'var(--success)';
+        vText.style.color = 'var(--success)'; vText.textContent = '✔ GCM TAG KHỚP 100% → Chấp nhận & giải mã ra lệnh gốc!';
+      } else {
+        vBox.style.borderColor = 'var(--error)'; document.getElementById('gmac-tag-rx').style.color = 'var(--error)';
+        vText.style.color = 'var(--error)';
+        vText.textContent = gcmTamper === 'aad' ? '✘ VỠ CON DẤU (AUTH_FAILED): Sửa SeqID trên Header AAD làm GHASH lệch hoàn toàn!' :
+          (gcmTamper === 'ciph' ? '✘ VỠ CON DẤU (AUTH_FAILED): Sửa 1 bit Ciphertext làm Tag UAV tính lại lệch hoàn toàn!' :
+            '✘ VỠ CON DẤU (AUTH_FAILED): Sai 1 bit khóa PSK làm khóa H và Tag lệch hoàn toàn!');
+        void vBox.offsetWidth; vBox.classList.add('card-reject');
+      }
+    }
+
+    document.getElementById('gcm-input-cmd').addEventListener('input', renderGcm);
+    document.getElementById('btn-gcm-inc-seq').addEventListener('click', () => {
+      gcmSeq++;
+      document.getElementById('gcm-narrator-text').innerHTML = `<strong>Quan sát Nonce:</strong> Cùng 1 lệnh gốc nhưng tăng <code>SeqID → ${gcmSeq}</code> làm <strong>Keystream</strong> và <strong>Ciphertext</strong> đổi mới hoàn toàn!`;
+      renderGcm();
+    });
+    document.querySelectorAll('.gcm-tbtn').forEach(b => b.addEventListener('click', () => { gcmTamper = b.dataset.tamper; renderGcm(); }));
+    document.getElementById('btn-gcm-play').addEventListener('click', () => {
+      if (gcmAnimTimer) clearInterval(gcmAnimTimer);
+      const bCtr = document.getElementById('gcm-branch-ctr'), bGmac = document.getElementById('gcm-branch-gmac'), narr = document.getElementById('gcm-narrator-text');
+      const steps = [
+        () => { bCtr.style.borderColor='var(--success)'; bGmac.style.borderColor='var(--border)'; bCtr.classList.add('card-active'); bGmac.classList.remove('card-active'); narr.innerHTML='<strong>Bước 1 (AES-CTR):</strong> Ghép <code>SessionID + SeqID + "UAV2"</code> thành Nonce 12 B → sinh Keystream → XOR với Plaintext ra <strong>Ciphertext</strong>.'; },
+        () => { bCtr.classList.remove('card-active'); bGmac.classList.add('card-active'); bCtr.style.borderColor='var(--border)'; bGmac.style.borderColor='var(--warning)'; narr.innerHTML='<strong>Bước 2 (GMAC / GHASH):</strong> Nạp <strong>Header AAD (9 B)</strong> + <strong>Ciphertext</strong> qua hàm <code>GHASH(H)</code> để đúc <strong>GCM Tag 16 B</strong>.'; },
+        () => { bGmac.classList.remove('card-active'); bGmac.style.borderColor='var(--error)'; gcmTamper='aad'; renderGcm(); narr.innerHTML='<strong>Bước 3 (Kiểm chứng AAD):</strong> Thử sửa <code>Seq=999</code> trên Header AAD → <code>GHASH</code> thay đổi hoàn toàn → UAV báo <strong>AUTH_FAILED</strong>!'; },
+        () => { bCtr.style.borderColor='var(--border)'; bGmac.style.borderColor='var(--border)'; gcmTamper='none'; renderGcm(); narr.innerHTML='<strong>Hoàn tất!</strong> Bạn có thể tự bấm các nút phía trên để thử đổi lệnh, tăng SeqID hoặc sửa AAD/Cipher/Khóa trực tiếp.'; }
+      ];
+      let i = 0; steps[0]();
+      gcmAnimTimer = setInterval(() => { i++; if (i >= steps.length) { clearInterval(gcmAnimTimer); gcmAnimTimer = null; return; } steps[i](); }, 2400);
+    });
+
+    // ================= TAB 3: OSI =================
+    const SCENARIOS = {
+      normal:      { name:'Gửi hợp lệ', sess:1, seq:5, ciphTx:'7A 1C E4 9B', ciphRx:'7A 1C E4 9B', crcTx:'0x8E4A', crcRxCalc:'0x8E4A', crcRxPkt:'0x8E4A', rxSess:1, rxSeq:5, hazardText:null, channelBadge:'Sóng sạch (RSSI -13 dBm)', channelOk:true, stopAtLayer:0, layer1:{ok:true}, layer2:{ok:true}, layer3:{ok:true} },
+      crc:         { name:'Nhiễu 1 bit (CRC)', sess:1, seq:5, ciphTx:'7A 1C E4 9B', ciphRx:'7B 1C E4 9B', crcTx:'0x8E4A', crcRxCalc:'0x31F2', crcRxPkt:'0x8E4A', rxSess:1, rxSeq:5, hazardText:'🌧️ Nhiễu đảo 1 bit: 7A → 7B!', channelBadge:'Nhiễu bit trên sóng!', channelOk:false, stopAtLayer:1, layer1:{ok:false}, layer2:{ok:null}, layer3:{ok:null} },
+      replay:      { name:'Phát lại (Replay)', sess:1, seq:4, ciphTx:'92 A0 55 11', ciphRx:'92 A0 55 11', crcTx:'0x4B19', crcRxCalc:'0x4B19', crcRxPkt:'0x4B19', rxSess:1, rxSeq:4, hazardText:'🔁 Phát lại gói cũ (Sess=1, Seq=4)', channelBadge:'Phát lại bản ghi cũ!', channelOk:false, stopAtLayer:2, layer1:{ok:true}, layer2:{ok:false}, layer3:{ok:null} },
+      tamper_ciph: { name:'Sửa lệnh + CRC đúng', sess:1, seq:5, ciphTx:'7A 1C E4 9B', ciphRx:'FF 1C E4 9B', crcTx:'0x8E4A', crcRxCalc:'0xC702', crcRxPkt:'0xC702', rxSess:1, rxSeq:5, hazardText:'🕵️ Sửa Cipher 7A→FF + tính lại CRC 0xC702!', channelBadge:'Sửa dữ liệu + giả CRC!', channelOk:false, stopAtLayer:3, layer1:{ok:true}, layer2:{ok:true}, layer3:{ok:false} },
+      tamper_aad:  { name:'Sửa AAD (Seq=999)', sess:1, seq:5, ciphTx:'7A 1C E4 9B', ciphRx:'7A 1C E4 9B', crcTx:'0x8E4A', crcRxCalc:'0x5D88', crcRxPkt:'0x5D88', rxSess:1, rxSeq:999, hazardText:'🔓 Sửa vỏ hộp Seq: 5→999 + tính lại CRC 0x5D88!', channelBadge:'Sửa Header AAD!', channelOk:false, stopAtLayer:3, layer1:{ok:true}, layer2:{ok:true}, layer3:{ok:false} }
+    };
+
+    let currentScKey = 'normal', step = 0, timer = null;
+    function chip(lbl, tone, extra='') { const c = COLORS[tone] || COLORS.muted; return `<span class="chip ${extra}" style="color:${c.fg};border-color:${c.fg};background:${c.bg};">${lbl}</span>`; }
+    function setState(el, st) {
+      el.classList.remove('card-active','card-reject');
+      if (st==='idle'||st==='skip') { el.style.borderColor='var(--border)'; el.style.background=''; }
+      else if (st==='active') { el.style.borderColor='var(--primary)'; el.style.background='rgba(59,130,246,0.12)'; el.classList.add('card-active'); }
+      else if (st==='ok') { el.style.borderColor='var(--success)'; el.style.background='rgba(34,197,94,0.08)'; }
+      else if (st==='fail') { el.style.borderColor='var(--error)'; el.style.background='rgba(239,68,68,0.14)'; el.classList.add('card-reject'); }
+    }
+    function getMeta(sc, s) {
+      if (s===0) return {icon:'🎓',title:`Sẵn sàng chạy: ${sc.name}`,text:'Cột trái đóng gói đi xuống từng tầng, cột phải UAV bóc tách đi ngược lên từng tầng!'};
+      if (s===1) return {icon:'📄',title:'Bước 1/8 · GS Tầng 4: Tạo khối DATA gốc (16 B)',text:'Bắt đầu chỉ là 1 khối vuông DATA "CMD=MOVE_FORWARD" (16 B).'};
+      if (s===2) return {icon:'🔒',title:'Bước 2/8 · GS Tầng 3: AES-128-GCM mã hóa & gắn AAD + Tag',text:`Xáo trộn thành CIPHER (${sc.ciphTx}...), gắn vỏ AAD (9 B) bên trái & con dấu GCM TAG (16 B) bên phải → 41 B.`};
+      if (s===3) return {icon:'📦',title:'Bước 3/8 · GS Tầng 2: Đóng khung gắn SOF & CRC-16',text:`Gắn SOF (2 B) bên trái & CRC-16 (${sc.crcTx}) bên phải → khung hoàn chỉnh 45 B (Overhead = 29 B).`};
+      if (s===4) return {icon:sc.channelOk?'📡':'⚠️',title:'Bước 4/8 · Tầng 1 (ESP-NOW): Bọc MAC & bay qua sóng 2.4 GHz',text:sc.hazardText?`Sự cố giữa đường: ${sc.hazardText}`:'Bọc MAC và bay ổn định qua ESP-NOW Kênh 1 sang UAV.'};
+      if (s===5) return {icon:sc.layer1.ok?'✅':'🛑',title:'Bước 5/8 · UAV Tầng 2 (Lớp 1): Kiểm & bóc SOF + CRC-16',text:sc.layer1.ok?`CRC khớp (${sc.crcRxCalc}) → bóc SOF & CRC, đẩy lõi 41 B lên Tầng 3!`:`CRC lệch (${sc.crcRxCalc} ≠ ${sc.crcRxPkt}) → CHẶN NGAY (CRC_ERROR, ~46 µs), không tốn công giải mã AES!`};
+      if (s===6) return {icon:sc.stopAtLayer===1?'⏭️':(sc.layer2.ok?'✅':'🛑'),title:'Bước 6/8 · UAV Tầng 3 (Lớp 2): Kiểm tra chống Replay',text:sc.stopAtLayer===1?'Đã bị chặn ở Tầng 2.':(sc.layer2.ok?`(Sess=${sc.rxSess}, Seq=${sc.rxSeq}) > sổ UAV (1, 4) → Hợp lệ! Lưu ý: CHƯA ghi sổ mới.`:`Phát hiện gói cũ Seq=${sc.rxSeq} <= 4 → CHẶN NGAY (REPLAY_DETECTED, ~99 µs)!`)};
+      if (s===7) return {icon:(sc.stopAtLayer===1||sc.stopAtLayer===2)?'⏭️':(sc.layer3.ok?'✅':'🛑'),title:'Bước 7/8 · UAV Tầng 3 (Lớp 3): Xác thực GMAC (Tag + AAD) & Giải mã',text:(sc.stopAtLayer===1||sc.stopAtLayer===2)?'Đã bị chặn ở bước trước.':(sc.layer3.ok?'GCM Tag & AAD khớp 100%! Bóc AAD + Tag và giải mã ra DATA gốc!':'GCM Tag VỠ → CHẶN ĐỨNG (AUTH_FAILED), xóa nháp & KHÔNG cập nhật sổ Replay!')};
+      return {icon:sc.stopAtLayer===0?'🚁':'🛡️',title:'Bước 8/8 · UAV Tầng 4 (Lớp 4): Kết quả cuối cùng',text:sc.stopAtLayer===0?'Khối DATA sạch đã lên tới Tầng 4! UAV chốt sổ last_seq=5 và thực thi lệnh!':'UAV an toàn 100%: gói lỗi/giả bị chặn ở tầng dưới và sổ Replay vẫn giữ (1, 4).'};
+    }
+
+    function renderOsiPage() {
+      const sc = SCENARIOS[currentScKey];
+      document.querySelectorAll('.sc-btn').forEach(b => { const on = b.dataset.sc === currentScKey; b.style.background = on?'var(--primary)':'var(--inner)'; b.style.borderColor = on?'var(--primary)':'var(--border)'; b.style.color = on?'#fff':'var(--fg)'; });
+      document.getElementById('step-badge').textContent = `Bước ${step} / 8`;
+      document.getElementById('progress-fill').style.width = `${(step/8)*100}%`;
+      const m = getMeta(sc, step);
+      document.getElementById('narrator-icon').textContent = m.icon; document.getElementById('narrator-title').textContent = m.title; document.getElementById('narrator-text').textContent = m.text;
+
+      const wait = `<span class="muted" style="font-style:italic;font-size:11px;">Chờ...</span>`;
+      const gs4=document.getElementById('osi-gs-4'), gs4b=document.getElementById('osi-gs-4-blocks');
+      if(step>=1){gs4b.innerHTML=chip('📄 DATA (16B)','ok',step===1?'drop-in':'');setState(gs4,step===1?'active':'ok');}else{gs4b.innerHTML=wait;setState(gs4,'idle');}
+      const gs3=document.getElementById('osi-gs-3'), gs3b=document.getElementById('osi-gs-3-blocks');
+      if(step>=2){gs3b.innerHTML=chip(`AAD Seq=${sc.seq}`,'c3',step===2?'attach-l':'')+chip(`🔒 ${sc.ciphTx}`,'ok',step===2?'drop-in':'')+chip('🛡️ TAG','warn',step===2?'attach-r':'');setState(gs3,step===2?'active':'ok');}else{gs3b.innerHTML=wait;setState(gs3,'idle');}
+      const gs2=document.getElementById('osi-gs-2'), gs2b=document.getElementById('osi-gs-2-blocks');
+      if(step>=3){gs2b.innerHTML=chip('SOF','c1',step===3?'attach-l':'')+chip('AAD','c3')+chip('🔒 CIPHER','ok')+chip('TAG','warn')+chip(`CRC ${sc.crcTx}`,'err',step===3?'attach-r':'');setState(gs2,step===3?'active':'ok');}else{gs2b.innerHTML=wait;setState(gs2,'idle');}
+      const gs1=document.getElementById('osi-gs-1'), gs1b=document.getElementById('osi-gs-1-blocks');
+      if(step>=4){gs1b.innerHTML=chip('📡 MAC','muted',step===4?'attach-l':'')+chip('SOF','c1')+chip('AAD','c3')+chip('🔒 CIPHER','ok')+chip('TAG','warn')+chip('CRC','err');setState(gs1,step===4?'active':'ok');}else{gs1b.innerHTML=wait;setState(gs1,'idle');}
+
+      const badC=(currentScKey==='crc'||currentScKey==='tamper_ciph'), badA=(currentScKey==='tamper_aad');
+      const cT=badC?'err':'ok', aT=badA?'err':'c3';
+
+      const u1=document.getElementById('osi-uav-1'),u1b=document.getElementById('osi-uav-1-blocks'),u1t=document.getElementById('osi-uav-1-tag');
+      if(step>=4){u1b.innerHTML=chip('📡 MAC','muted',step>=5?'peeled':'rise-in')+chip('SOF','c1')+chip(badA?'AAD 999 ⚠':`AAD ${sc.rxSeq}`,aT)+chip(`🔒 ${sc.ciphRx}`,cT)+chip('TAG','warn')+chip('CRC','err');setState(u1,step===4?'active':'ok');u1t.textContent=step>=5?'Bóc MAC ✔':'Thu sóng...';u1t.style.color='var(--success)';}else{u1b.innerHTML=wait;setState(u1,'idle');u1t.textContent='Chờ';u1t.style.color='var(--muted)';}
+      const u2=document.getElementById('osi-uav-2'),u2b=document.getElementById('osi-uav-2-blocks'),u2t=document.getElementById('osi-uav-2-tag');
+      if(step>=5){if(!sc.layer1.ok){u2b.innerHTML=chip('SOF ✔','c1')+chip(`🔒 ${sc.ciphRx} ⚠`,'err')+chip('✘ CRC LỆCH','err');setState(u2,'fail');u2t.textContent='CRC_ERROR ✘';u2t.style.color='var(--error)';}else{u2b.innerHTML=chip('SOF','c1','peeled')+chip(badA?'AAD 999':`AAD ${sc.rxSeq}`,aT,step===5?'rise-in':'')+chip(`🔒 ${sc.ciphRx}`,cT,step===5?'rise-in':'')+chip('TAG','warn',step===5?'rise-in':'')+chip('CRC ✔','err','peeled');setState(u2,'ok');u2t.textContent='Bóc CRC ✔';u2t.style.color='var(--success)';}}else{u2b.innerHTML=wait;setState(u2,'idle');u2t.textContent='Chờ';u2t.style.color='var(--muted)';}
+      const u3=document.getElementById('osi-uav-3'),u3b=document.getElementById('osi-uav-3-blocks'),u3t=document.getElementById('osi-uav-3-tag');
+      if(step>=6&&sc.stopAtLayer!==1){if(!sc.layer2.ok){u3b.innerHTML=chip(`✘ Replay Seq=${sc.rxSeq}<=4`,'err');setState(u3,'fail');u3t.textContent='REPLAY ✘';u3t.style.color='var(--error)';}else if(step===6){u3b.innerHTML=chip('Replay OK ✔',aT,'rise-in')+chip('🔒 Chờ AES',cT)+chip('🛡️ TAG','warn');setState(u3,'active');u3t.textContent='Chờ AES...';u3t.style.color='var(--primary)';}else if(!sc.layer3.ok){u3b.innerHTML=chip('✘ VỠ GCM TAG!','err')+chip('Xóa nháp','err');setState(u3,'fail');u3t.textContent='AUTH_FAILED ✘';u3t.style.color='var(--error)';}else{u3b.innerHTML=chip('AAD','c3','peeled')+chip('🔓 DATA gốc!','ok',step===7?'rise-in':'')+chip('TAG','warn','peeled');setState(u3,'ok');u3t.textContent='Giải mã ✔';u3t.style.color='var(--success)';}}else{u3b.innerHTML=(step>=6&&sc.stopAtLayer===1)?'<span class="muted" style="font-style:italic;font-size:11px;">Đã chặn ở Tầng 2</span>':wait;setState(u3,'idle');u3t.textContent=(step>=6&&sc.stopAtLayer===1)?'Dừng':'Chờ';u3t.style.color='var(--muted)';}
+      const u4=document.getElementById('osi-uav-4'),u4b=document.getElementById('osi-uav-4-blocks'),u4t=document.getElementById('osi-uav-4-tag');
+      if(step>=8){if(sc.stopAtLayer===0){u4b.innerHTML=chip('🚁 DATA: "CMD=MOVE_FORWARD"','ok','rise-in');setState(u4,'ok');u4t.textContent='THỰC THI ✔';u4t.style.color='var(--success)';}else{u4b.innerHTML='<span style="color:var(--error);font-weight:700;font-size:11.5px;">🛡️ Đã chặn gói giả — Tầng 4 an toàn!</span>';setState(u4,'idle');u4t.textContent='An toàn 🛡️';u4t.style.color='var(--warning)';}}else{u4b.innerHTML=wait;setState(u4,'idle');u4t.textContent='Chờ';u4t.style.color='var(--muted)';}
+
+      const pkt=document.getElementById('flying-pkt'), haz=document.getElementById('channel-hazard'), chB=document.getElementById('channel-event-badge');
+      if(step<4){pkt.style.opacity='0';pkt.style.left='2%';haz.classList.add('hidden');chB.textContent='Chờ phát sóng...';chB.style.color='var(--muted)';chB.style.borderColor='var(--border)';}
+      else{const bad=!sc.channelOk;pkt.style.opacity='1';pkt.style.left=step===4?'60%':'68%';pkt.style.background=bad?'var(--error)':(step===4?'var(--primary)':'var(--success)');pkt.textContent=`📦 [MAC | SOF | Seq=${sc.rxSeq} | ${sc.ciphRx} | ${sc.crcRxPkt}]`;if(sc.hazardText){haz.textContent=sc.hazardText;haz.classList.remove('hidden');}else haz.classList.add('hidden');chB.textContent=sc.channelBadge;chB.style.color=bad?'var(--error)':'var(--success)';chB.style.borderColor=chB.style.color;}
+
+      const led=document.getElementById('replay-ledger');
+      if(step>=8&&sc.stopAtLayer===0){led.innerHTML='📒 Sổ UAV: <strong style="color:var(--success);">last_sess=1, last_seq=5 (Đã cập nhật!)</strong>';led.style.borderColor='var(--success)';}
+      else{led.innerHTML='📒 Sổ UAV: <strong>last_sess=1, last_seq=4</strong>';led.style.borderColor='var(--border)';}
+    }
+
+    function stopAuto(){if(timer){clearInterval(timer);timer=null;}document.getElementById('btn-play').textContent='▶ Chạy Animation';}
+    function startAuto(){stopAuto();if(step>=8)step=0;const d=Number(document.getElementById('speed-sel').value);document.getElementById('btn-play').textContent='⏸ Tạm dừng';step++;renderOsiPage();timer=setInterval(()=>{if(step>=8){stopAuto();return;}step++;renderOsiPage();},d);}
+
+    document.querySelectorAll('.sc-btn').forEach(b=>b.addEventListener('click',()=>{stopAuto();currentScKey=b.dataset.sc;step=0;renderOsiPage();startAuto();}));
+    document.getElementById('btn-play').addEventListener('click',()=>timer?stopAuto():startAuto());
+    document.getElementById('btn-prev').addEventListener('click',()=>{stopAuto();if(step>0)step--;renderOsiPage();});
+    document.getElementById('btn-next').addEventListener('click',()=>{stopAuto();if(step<8)step++;renderOsiPage();});
+    document.getElementById('btn-reset').addEventListener('click',()=>{stopAuto();step=0;renderOsiPage();});
+    document.getElementById('speed-sel').addEventListener('change',()=>{if(timer)startAuto();});
+
+    switchTab('xray'); renderXray(); renderGcm(); renderOsiPage();
+  </script>
+</body>
+</html>
