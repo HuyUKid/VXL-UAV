@@ -1,44 +1,25 @@
 # UAV_VXL
 
-Hệ thống truyền lệnh điều khiển bảo mật giữa **Ground Station** và **UAV Simulator** trên nền tảng **ESP-IDF (C)** sử dụng **ESP-NOW** kết hợp đóng khung **29-byte overhead**, **CRC-16/CCITT-FALSE**, mã hóa xác thực **AES-128-GCM** (`mbedTLS`) và cơ chế chống phát lại (**Anti-Replay** dùng `SessionID` lưu NVS + `SeqID`).
+Hệ thống truyền lệnh điều khiển bảo mật giữa **Ground Station** và **UAV Simulator** trên nền tảng **ESP-IDF (C)** sử dụng **ESP-NOW** kết hợp đóng khung **29-byte overhead**, **CRC-16/CCITT-FALSE**, mã hóa xác thực **AES-128-GCM** (`mbedTLS`) và chống phát lại (**Anti-Replay** dùng `SessionID` lưu NVS + `SeqID`).
 
 ## Cấu trúc thư mục
 
-- `components/secure_proto/`: Thư viện dùng chung cho cả 2 mạch (cấu hình liên kết, đóng/mở khung `proto_frame`, mã hóa/xác thực `proto_crypto` bằng AES-128-GCM).
-- `ground_station/`: Firmware cho trạm mặt đất (**ESP32-S3-N16R8**, `esp32s3`) — tách riêng tầng nguồn dữ liệu `payload_source` và bộ đo hiệu năng / đối chứng Overhead (800 gói).
-- `uav_simulator/`: Firmware cho bộ mô phỏng UAV (**ESP32-D0WD-V3**, `esp32`) — kiểm tra 4 lớp bảo mật (`Framing/CRC → Anti-Replay → AES-128-GCM → Commit & Handler`) và tách riêng tầng xử lý lệnh `payload_handler` để dễ cắm thêm cảm biến góc nghiêng/IMU.
-- `tools/`: Script tự động thu dữ liệu trực tiếp từ 2 mạch ESP32 (`run_benchmark.py`), tự cập nhật file CSV duy nhất và vẽ lại bộ biểu đồ đánh giá (`plot_benchmark.py`).
-- `run_test.bat`: Chạy nhanh 1 chạm trên Windows để đo lại trên 2 mạch và tự động cập nhật `docs/uav2_benchmark.csv` + biểu đồ.
-- `docs/`: File dữ liệu thực nghiệm duy nhất (`uav2_benchmark.csv`), các sơ đồ kiến trúc, biểu đồ đánh giá 300-DPI và trang web trình chiếu tương tác (`uav2_protocol_animation.html`).
+- `components/secure_proto/`: Thư viện giao thức dùng chung (khung 29 B, CRC-16, AES-128-GCM, AAD & Nonce).
+- `ground_station/`: Firmware trạm mặt đất (**ESP32-S3-N16R8**, `esp32s3`) chạy 4 bài test KPI đề bài (500 gói) và tách riêng `payload_source`.
+- `uav_simulator/`: Firmware mô phỏng UAV (**ESP32-D0WD-V3**, `esp32`) kiểm tra 4 lớp bảo mật và tách riêng `payload_handler` để dễ cắm cảm biến góc nghiêng/IMU.
+- `tools/`: Script tự động chạy 4 bài test trên 2 mạch (`run_benchmark.py`), cập nhật `docs/uav2_benchmark.csv` (18 cột) và vẽ 4 biểu đồ đơn giản (`plot_benchmark.py`).
+- `run_test.bat`: Chạy nhanh 1 chạm trên Windows (~35 giây) để đo lại và tự cập nhật CSV + 4 biểu đồ.
+- `docs/`: File dữ liệu duy nhất `uav2_benchmark.csv`, 4 biểu đồ đánh giá KPI, sơ đồ giao thức và trang web trình chiếu tương tác (`uav2_protocol_animation.html`).
 
-## Cấu trúc khung bản tin (Overhead cố định 29 byte)
+## 4 bài test bám sát KPI đề bài UAV-2 (500 gói)
 
-```text
-[0..1] SOF (0xAA 0x55) | [2..5] SessionID (LE) | [6..9] SeqID (LE) | [10] Len (16..128)
-| [11..10+L] Ciphertext | [11+L..26+L] GCM Tag (16 B) | [27+L..28+L] CRC-16/CCITT-FALSE (LE)
-```
+1. **Bài 1 — Truyền lệnh bình thường (`VALID_CMD`, 200 gói @ `10 Hz`):** `50` gói × 4 mức tải `16, 32, 64, 128 B` → đo `RTT trung bình`, `P95 (≤ 200 ms)`, `mất gói (%)`, `overhead (29 B/gói)`.
+2. **Bài 2 — Chống phát lại (`REPLAY`, 100 gói):** `50` gói phát lại trong phiên + `50` gói dùng mã phiên cũ → kiểm chứng chặn `100%`.
+3. **Bài 3 — Lỗi đường truyền (`CRC_ERROR`, 100 gói):** tự đảo `1 bit` dữ liệu trước khi gửi → kiểm chứng chặn `100%`.
+4. **Bài 4 — Tấn công sửa gói (`AUTH_TAMPER`, 100 gói):** tự sửa gói rồi tính lại CRC-16 mới (`50` sửa Ciphertext + `50` sửa Header AAD) → kiểm chứng `AES-128-GCM + AAD`.
 
-- **Header AAD (9 B):** `SessionID (4 B) + SeqID (4 B) + Len (1 B)`
-- **Nonce (12 B, tự tái tạo hai đầu):** `SessionID (4 B) + SeqID (4 B) + "UAV2" (4 B)`
-- **Tổng chiều dài khung:** `45 .. 157 B` (`<= 250 B` giới hạn ESP-NOW v1.0)
+## Chạy nhanh
 
-## Hướng dẫn biên dịch, nạp & chạy đo lại (ESP-IDF v5.4.5)
-
-```bash
-# 1. Ground Station (ESP32-S3)
-cd ground_station
-idf.py set-target esp32s3
-idf.py build
-idf.py -p COM8 flash
-
-# 2. UAV Simulator (ESP32)
-cd uav_simulator
-idf.py set-target esp32
-idf.py build
-idf.py -p COM5 flash
-
-# 3. Chạy đo thực tế 800 gói -> tự cập nhật docs/uav2_benchmark.csv & vẽ lại biểu đồ
+```bat
 run_test.bat
 ```
-
-*(Cập nhật địa chỉ MAC và khóa Pre-Shared Key trong `components/secure_proto/include/link_config.h` khi thay đổi phần cứng.)*
