@@ -19,26 +19,27 @@
 #include "proto_crypto.h"
 #include "proto_frame.h"
 
-static const char *TAG = "GS_STAGE5_BENCH";
+static const char *TAG = "GS_UNIFIED_TEST";
 
 static const uint8_t UAV_MAC[MAC_ADDR_LEN] = UAV_MAC_ADDR;
 static const uint8_t AES_KEY[PROTO_AES_KEY_LEN] = PROTO_AES_PSK_INIT;
 
-/* Che do do doi chung: 0 = Raw ESP-NOW (0 B overhead), 1 = UAV-2 Secure (29 B overhead) */
 #define BENCH_MODE_RAW      0
 #define BENCH_MODE_SECURE   1
-
-/* Byte nhan dien cho goi Raw Baseline va goi Echo 14 byte do RTT */
 #define RAW_MAGIC_0         0xCC
 #define RAW_MAGIC_1         0x33
 #define ECHO_MAGIC_0        0xBB
 #define ECHO_MAGIC_1        0x66
 #define BENCH_ECHO_LEN      14
 
-#define PKTS_PER_GROUP      50
-#define ECHO_TIMEOUT_MS     40   /* < 50 ms (chu ky cua 20 Hz) de khong troi nhip */
+#define PKTS_PER_PERF_GRP   50
+#define ECHO_TIMEOUT_MS     40
 #define WARMUP_PKTS         3
-#define GROUP_PAUSE_MS      400
+#define GROUP_PAUSE_MS      350
+#define ATTACK_GAP_MS       40
+
+static const uint8_t TEST_SIZES[] = { 16, 32, 64, 128 };
+#define TEST_SIZE_COUNT (sizeof(TEST_SIZES) / sizeof(TEST_SIZES[0]))
 
 typedef struct {
     int64_t  rx_ts_us;
@@ -52,18 +53,12 @@ typedef struct {
 } echo_rx_t;
 
 typedef struct {
-    uint8_t     mode;
-    uint16_t    rate_hz;
-    uint8_t     payload_len;
-} bench_group_t;
+    uint8_t  mode;
+    uint16_t rate_hz;
+    uint8_t  payload_len;
+} perf_group_t;
 
-/* 16 nhom do = 800 goi thuc te:
- * - Nhom 1..4  : RAW_BASELINE @ 10 Hz (16, 32, 64, 128 B) -> moc doi chung Overhead
- * - Nhom 5..8  : UAV2_SECURE  @  5 Hz (16, 32, 64, 128 B) -> muc toi thieu >= 5 Hz
- * - Nhom 9..12 : UAV2_SECURE  @ 10 Hz (16, 32, 64, 128 B) -> so A/B truc tiep voi Raw
- * - Nhom 13..16: UAV2_SECURE  @ 20 Hz (16, 32, 64, 128 B) -> tan suat cao 4x spec
- */
-static const bench_group_t BENCH_GROUPS[] = {
+static const perf_group_t PERF_GROUPS[] = {
     { BENCH_MODE_RAW,    10,  16 },
     { BENCH_MODE_RAW,    10,  32 },
     { BENCH_MODE_RAW,    10,  64 },
@@ -84,11 +79,25 @@ static const bench_group_t BENCH_GROUPS[] = {
     { BENCH_MODE_SECURE, 20,  64 },
     { BENCH_MODE_SECURE, 20, 128 },
 };
-#define BENCH_GROUP_COUNT (sizeof(BENCH_GROUPS) / sizeof(BENCH_GROUPS[0]))
+#define PERF_GROUP_COUNT (sizeof(PERF_GROUPS) / sizeof(PERF_GROUPS[0]))
 
+#define REPLAY_HIST_SIZE 5
+typedef struct {
+    uint8_t buf[PROTO_MAX_FRAME_LEN];
+    size_t  len;
+} saved_frame_t;
+
+static saved_frame_t     s_hist[REPLAY_HIST_SIZE];
+static size_t            s_hist_count  = 0;
+static uint32_t          s_pkt_idx     = 0;
 static SemaphoreHandle_t g_tx_done_sem = NULL;
 static volatile bool     g_tx_send_ok  = false;
 static QueueHandle_t     g_echo_queue  = NULL;
+
+static uint16_t read_u16_le(const uint8_t *b)
+{
+    return (uint16_t)b[0] | ((uint16_t)b[1] << 8);
+}
 
 static uint32_t read_u32_le(const uint8_t *b)
 {
@@ -103,6 +112,61 @@ static void write_u32_le(uint8_t *b, uint32_t v)
     b[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
+static void update_valid_crc(uint8_t *buf, size_t frame_len)
+{
+    size_t crc_off = frame_len - PROTO_CRC_LEN;
+    uint16_t crc = proto_crc16_ccitt(buf, crc_off);
+    buf[crc_off]     = (uint8_t)(crc & 0xFF);
+    buf[crc_off + 1] = (uint8_t)((crc >> 8) & 0xFF);
+}
+
+static const char *status_code_to_str(uint8_t code)
+{
+    switch ((proto_err_t)code) {
+        case PROTO_OK:             return "OK";
+        case PROTO_ERR_BAD_SOF:    return "BAD_SOF";
+        case PROTO_ERR_BAD_LENGTH: return "BAD_LENGTH";
+        case PROTO_ERR_BAD_CRC:    return "CRC_ERROR";
+        case PROTO_ERR_REPLAY:     return "REPLAY";
+        case PROTO_ERR_AUTH_FAIL:  return "AUTH_FAILED";
+        default:                   return "INVALID";
+    }
+}
+
+static const char *status_to_layer(uint8_t mode, uint8_t code)
+{
+    if (mode == BENCH_MODE_RAW) {
+        return (code == PROTO_OK) ? "RAW_OK" : "LOST";
+    }
+    switch ((proto_err_t)code) {
+        case PROTO_OK:             return "L4_ACCEPTED";
+        case PROTO_ERR_BAD_SOF:
+        case PROTO_ERR_BAD_LENGTH:
+        case PROTO_ERR_BAD_CRC:    return "L1_FRAME_CRC";
+        case PROTO_ERR_REPLAY:     return "L2_REPLAY";
+        case PROTO_ERR_AUTH_FAIL:  return "L3_AES_GCM";
+        default:                   return "L1_INVALID";
+    }
+}
+
+static void save_valid_frame_history(const uint8_t *buf, size_t len)
+{
+    if (len > PROTO_MAX_FRAME_LEN) {
+        return;
+    }
+    if (s_hist_count < REPLAY_HIST_SIZE) {
+        memcpy(s_hist[s_hist_count].buf, buf, len);
+        s_hist[s_hist_count].len = len;
+        s_hist_count++;
+    } else {
+        for (size_t i = 0; i + 1 < REPLAY_HIST_SIZE; i++) {
+            s_hist[i] = s_hist[i + 1];
+        }
+        memcpy(s_hist[REPLAY_HIST_SIZE - 1].buf, buf, len);
+        s_hist[REPLAY_HIST_SIZE - 1].len = len;
+    }
+}
+
 /* [HAM 1] Callback bao ket qua gui ESP-NOW */
 static void on_data_sent(const uint8_t *mac_addr, esp_now_send_status_t status)
 {
@@ -113,7 +177,7 @@ static void on_data_sent(const uint8_t *mac_addr, esp_now_send_status_t status)
     }
 }
 
-/* [HAM 2] Callback nhan goi Echo 14 byte tu UAV: chot moc thoi gian ngay tai callback de do RTT chinh xac */
+/* [HAM 2] Callback nhan Echo 14 byte tu UAV: chot moc thoi gian ngay tai callback */
 static void on_data_recv(const esp_now_recv_info_t *info, const uint8_t *data, int data_len)
 {
     int64_t now_us = esp_timer_get_time();
@@ -145,7 +209,7 @@ static void on_data_recv(const esp_now_recv_info_t *info, const uint8_t *data, i
     xQueueSend(g_echo_queue, &echo, 0);
 }
 
-/* [HAM 3] Doc va tang SessionID trong NVS moi lan khoi dong Ground Station */
+/* [HAM 3] Doc va tang SessionID trong NVS moi lan khoi dong */
 static uint32_t load_and_increment_session_id(void)
 {
     nvs_handle_t handle;
@@ -166,7 +230,7 @@ static uint32_t load_and_increment_session_id(void)
     return session_id;
 }
 
-/* [HAM 4] Khoi tao NVS, Wi-Fi STA (Channel 1) va ESP-NOW 2 chieu (gui lenh + nhan echo) */
+/* [HAM 4] Khoi tao NVS, Wi-Fi STA (Channel 1) va ESP-NOW 2 chieu */
 static void init_wifi_and_espnow(void)
 {
     esp_err_t ret = nvs_flash_init();
@@ -204,70 +268,83 @@ static void init_wifi_and_espnow(void)
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
 }
 
-/* [HAM 5] Gui 1 goi (Raw hoac Secure) va cho nhan Echo 14 byte de do RTT */
-static void run_single_packet(uint32_t session_id,
-                              uint8_t mode,
-                              uint32_t seq_id,
-                              uint8_t payload_len,
-                              bool *out_tx_ok,
-                              bool *out_echo_ok,
-                              size_t *out_frame_len,
-                              int64_t *out_enc_us,
-                              echo_rx_t *out_echo,
-                              int64_t *out_rtt_us)
+/*
+ * [HAM 5] Gui 1 khung (bat ky: Raw, Secure hop le, hay Attack/Fault), cho Echo tu UAV
+ * va in 1 dong CSV_ROW day du: thanh phan frame + kieu tan cong + tieu chi danh gia.
+ */
+static bool send_frame_and_log(const char *test_group,
+                               const char *case_type,
+                               uint16_t rate_hz,
+                               uint8_t mode,
+                               const uint8_t *buf,
+                               size_t len,
+                               int64_t t_start_us,
+                               int64_t enc_us,
+                               proto_err_t expected_err,
+                               bool strict_seq_match,
+                               bool log_csv)
 {
-    uint8_t plain_buf[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t tx_buf[PROTO_MAX_FRAME_LEN];
-    size_t  tx_len = 0;
+    /* Trich tung thanh phan thuc te cua khung tren song */
+    char sof_hex[8]    = "--";
+    char cipher_hex[12] = "-";
+    char tag_hex[12]   = "-";
+    char crc_hex[8]    = "-";
+    uint32_t wire_sess = 0;
+    uint32_t wire_seq  = 0;
+    uint8_t  wire_plen = 0;
 
-    /* Dung cung 1 nguon tao payload de giu kien truc tach lop */
-    payload_build_demo(seq_id, payload_len, plain_buf);
+    if (len >= 2) {
+        snprintf(sof_hex, sizeof(sof_hex), "%02X%02X", buf[0], buf[1]);
+    }
 
-    /* Xa sach cac goi echo cu (neu co) truoc khi bat dau do */
+    if (mode == BENCH_MODE_RAW) {
+        if (len >= 6) {
+            wire_seq = read_u32_le(&buf[2]);
+        }
+        if (len >= 7) {
+            wire_plen = buf[6];
+        }
+        if (len >= 11) {
+            snprintf(cipher_hex, sizeof(cipher_hex), "%02X%02X%02X%02X",
+                     buf[7], buf[8], buf[9], buf[10]);
+        }
+    } else {
+        if (len >= 6) {
+            wire_sess = read_u32_le(&buf[2]);
+        }
+        if (len >= 10) {
+            wire_seq = read_u32_le(&buf[6]);
+        }
+        if (len >= 11) {
+            wire_plen = buf[10];
+        }
+        if (len >= 15) {
+            snprintf(cipher_hex, sizeof(cipher_hex), "%02X%02X%02X%02X",
+                     buf[11], buf[12], buf[13], buf[14]);
+        }
+        if (wire_plen >= PROTO_MIN_PAYLOAD_LEN && wire_plen <= PROTO_MAX_PAYLOAD_LEN &&
+            len >= (size_t)(PROTO_HEADER_LEN + wire_plen + PROTO_TAG_LEN)) {
+            size_t tag_off = PROTO_HEADER_LEN + wire_plen;
+            snprintf(tag_hex, sizeof(tag_hex), "%02X%02X%02X%02X",
+                     buf[tag_off], buf[tag_off + 1], buf[tag_off + 2], buf[tag_off + 3]);
+        }
+        if (len >= 4) {
+            uint16_t c = read_u16_le(&buf[len - 2]);
+            snprintf(crc_hex, sizeof(crc_hex), "%04X", c);
+        }
+    }
+
     xQueueReset(g_echo_queue);
     xSemaphoreTake(g_tx_done_sem, 0);
     g_tx_send_ok = false;
 
-    int64_t t_start = esp_timer_get_time();
-
-    if (mode == BENCH_MODE_RAW) {
-        /* Goi Raw Baseline: tong do dai dung bang payload_len (0 B overhead bao mat) */
-        memcpy(tx_buf, plain_buf, payload_len);
-        tx_buf[0] = RAW_MAGIC_0;
-        tx_buf[1] = RAW_MAGIC_1;
-        write_u32_le(&tx_buf[2], seq_id);
-        tx_buf[6] = payload_len;
-        tx_len = payload_len;
-    } else {
-        proto_err_t err = proto_encrypt_and_pack(AES_KEY, session_id, seq_id,
-                                                 plain_buf, payload_len,
-                                                 tx_buf, sizeof(tx_buf), &tx_len);
-        if (err != PROTO_OK) {
-            *out_tx_ok   = false;
-            *out_echo_ok = false;
-            *out_frame_len = 0;
-            *out_enc_us  = 0;
-            *out_rtt_us  = 0;
-            return;
-        }
+    if (esp_now_send(UAV_MAC, buf, len) == ESP_OK) {
+        (void)xSemaphoreTake(g_tx_done_sem, pdMS_TO_TICKS(30));
     }
 
-    int64_t t_after_enc = esp_timer_get_time();
-    *out_enc_us    = t_after_enc - t_start;
-    *out_frame_len = tx_len;
-
-    bool tx_ok = false;
-    if (esp_now_send(UAV_MAC, tx_buf, tx_len) == ESP_OK) {
-        if (xSemaphoreTake(g_tx_done_sem, pdMS_TO_TICKS(30)) == pdTRUE) {
-            tx_ok = g_tx_send_ok;
-        }
-    }
-    *out_tx_ok = tx_ok;
-
-    /* Cho goi echo khop (mode, seq_id) trong toi da ECHO_TIMEOUT_MS */
     bool echo_ok = false;
-    int64_t deadline_us = t_start + ((int64_t)ECHO_TIMEOUT_MS * 1000LL);
     echo_rx_t rx = {0};
+    int64_t deadline_us = t_start_us + ((int64_t)ECHO_TIMEOUT_MS * 1000LL);
 
     while (true) {
         int64_t remain_us = deadline_us - esp_timer_get_time();
@@ -279,137 +356,368 @@ static void run_single_packet(uint32_t session_id,
             wait_ticks = 1;
         }
         if (xQueueReceive(g_echo_queue, &rx, wait_ticks) == pdTRUE) {
-            if (rx.mode == mode && rx.seq_id == seq_id) {
-                echo_ok = true;
-                break;
+            if (strict_seq_match) {
+                if (rx.mode == mode && rx.seq_id == wire_seq) {
+                    echo_ok = true;
+                    break;
+                }
+            } else {
+                if (rx.mode == mode) {
+                    echo_ok = true;
+                    break;
+                }
             }
         } else {
             break;
         }
     }
 
-    *out_echo_ok = echo_ok;
-    if (echo_ok) {
-        *out_echo   = rx;
-        *out_rtt_us = rx.rx_ts_us - t_start;
-    } else {
-        memset(out_echo, 0, sizeof(*out_echo));
-        *out_rtt_us = 0;
+    if (!log_csv) {
+        return echo_ok;
     }
+
+    s_pkt_idx++;
+    uint32_t oh_b  = (mode == BENCH_MODE_RAW) ? 0U : PROTO_OVERHEAD_LEN;
+    double   oh_pc = (len > 0 && mode != BENCH_MODE_RAW)
+                     ? ((100.0 * (double)oh_b) / (double)len)
+                     : 0.0;
+    if (oh_pc > 100.0) {
+        oh_pc = 100.0;
+    }
+
+    const char *exp_str   = status_code_to_str((uint8_t)expected_err);
+    const char *uav_str   = echo_ok ? status_code_to_str(rx.uav_status) : "LOST";
+    const char *layer_str = echo_ok ? status_to_layer(mode, rx.uav_status) : "LOST";
+    int pass_flag         = (echo_ok && rx.uav_status == (uint8_t)expected_err) ? 1 : 0;
+    double rtt_ms         = echo_ok ? ((double)(rx.rx_ts_us - t_start_us) / 1000.0) : 0.0;
+
+    printf("CSV_ROW,%lu,%s,%s,%u,%s,%lu,%lu,%u,%s,%s,%s,%u,%lu,%.2f,%lld,%lu,%.3f,%d,%s,%s,%s,%d,%d\n",
+           (unsigned long)s_pkt_idx,
+           test_group,
+           case_type,
+           (unsigned int)rate_hz,
+           sof_hex,
+           (unsigned long)wire_sess,
+           (unsigned long)wire_seq,
+           (unsigned int)wire_plen,
+           cipher_hex,
+           tag_hex,
+           crc_hex,
+           (unsigned int)len,
+           (unsigned long)oh_b,
+           oh_pc,
+           (long long)enc_us,
+           (unsigned long)(echo_ok ? rx.uav_proc_us : 0),
+           rtt_ms,
+           (int)(echo_ok ? rx.uav_rssi_dbm : 0),
+           exp_str,
+           uav_str,
+           layer_str,
+           pass_flag,
+           echo_ok ? 1 : 0);
+
+    return echo_ok;
+}
+
+/* [HAM 6] Helper tao va gui 1 goi VALID_CMD sach (luu vao lich su Replay) */
+static bool send_valid_secure_cmd(const char *test_group,
+                                  uint16_t rate_hz,
+                                  uint32_t session_id,
+                                  uint32_t *io_seq,
+                                  uint8_t payload_len,
+                                  bool save_hist,
+                                  bool log_csv)
+{
+    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
+    uint8_t frame[PROTO_MAX_FRAME_LEN];
+    size_t  flen = 0;
+
+    (*io_seq)++;
+    payload_build_demo(*io_seq, payload_len, plain);
+
+    int64_t t0 = esp_timer_get_time();
+    proto_err_t err = proto_encrypt_and_pack(AES_KEY, session_id, *io_seq,
+                                             plain, payload_len,
+                                             frame, sizeof(frame), &flen);
+    int64_t t1 = esp_timer_get_time();
+    if (err != PROTO_OK) {
+        return false;
+    }
+
+    if (save_hist) {
+        save_valid_frame_history(frame, flen);
+    }
+
+    return send_frame_and_log(test_group, "VALID_CMD", rate_hz, BENCH_MODE_SECURE,
+                              frame, flen, t0, t1 - t0, PROTO_OK, true, log_csv);
 }
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== GROUND STATION (ESP32-S3) - GIAI DOAN 5 (DO HIEU NANG & OVERHEAD) ===");
+    ESP_LOGI(TAG, "=== GROUND STATION (ESP32-S3) - BO KIEM THU HOP NHAT (HIEU NANG + OVERHEAD + BAO MAT) ===");
     init_wifi_and_espnow();
 
     uint32_t session_id = load_and_increment_session_id();
     uint32_t secure_seq = 0;
     uint32_t raw_seq    = 0;
-    uint32_t pkt_idx    = 0;
 
-    ESP_LOGI(TAG, "Channel=%d | SessionID=%lu | 16 nhom x %d goi = %d goi",
-             WIFI_CHANNEL, (unsigned long)session_id,
-             PKTS_PER_GROUP, (int)(BENCH_GROUP_COUNT * PKTS_PER_GROUP));
+    ESP_LOGI(TAG, "Channel=%d | SessionID=%lu | 800 goi Hieu nang + 396 goi Bao mat = 1196 goi",
+             WIFI_CHANNEL, (unsigned long)session_id);
 
-    /* Cho 2.5 giay de UAV khoi dong xong va may tinh bat dau ghi log */
     vTaskDelay(pdMS_TO_TICKS(2500));
 
-    /* Gui 3 goi warm-up (khong ghi CSV) de UAV luu SessionID moi vao NVS va on dinh Wi-Fi PHY */
-    ESP_LOGI(TAG, "Gui %d goi warm-up de dong bo phien NVS va on dinh song...", WARMUP_PKTS);
+    /* 3 goi warm-up dong bo NVS SessionID va Wi-Fi PHY */
     for (int w = 0; w < WARMUP_PKTS; w++) {
-        bool tx_ok = false, echo_ok = false;
-        size_t flen = 0;
-        int64_t enc_us = 0, rtt_us = 0;
-        echo_rx_t echo = {0};
-        secure_seq++;
-        run_single_packet(session_id, BENCH_MODE_SECURE, secure_seq, 16,
-                          &tx_ok, &echo_ok, &flen, &enc_us, &echo, &rtt_us);
+        send_valid_secure_cmd("WARMUP", 10, session_id, &secure_seq, 16, false, false);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     vTaskDelay(pdMS_TO_TICKS(300));
 
-    printf("CSV_BENCH_HEADER,pkt_idx,group_id,mode,target_hz,payload_len,frame_len,overhead_bytes,overhead_pct,seq_id,tx_ok,echo_ok,enc_us,uav_proc_us,rtt_us,uav_rssi_dbm,gs_rssi_dbm\n");
-    printf("CSV_GROUP_HEADER,group_id,mode,target_hz,actual_hz,payload_len,frame_len,overhead_bytes,sent_pkts,tx_ok_pkts,echo_ok_pkts,echo_loss_pct\n");
+    printf("CSV_UNIFIED_HEADER,pkt_idx,test_group,case_type,rate_hz,sof_hex,session_id,seq_id,payload_len,cipher_hex,tag_hex,crc16_hex,frame_len,overhead_b,overhead_pct,enc_us,dec_us,rtt_ms,rssi_dbm,expected_result,uav_result,blocked_layer,pass,echo_ok\n");
 
-    for (size_t g = 0; g < BENCH_GROUP_COUNT; g++) {
-        const bench_group_t *grp = &BENCH_GROUPS[g];
-        const char *mode_str = (grp->mode == BENCH_MODE_RAW) ? "RAW_BASELINE" : "UAV2_SECURE";
-        uint32_t period_ms   = 1000U / grp->rate_hz;
-        uint32_t overhead_b  = (grp->mode == BENCH_MODE_RAW) ? 0U : PROTO_OVERHEAD_LEN;
-        size_t   expected_fl = grp->payload_len + overhead_b;
-        double   overhead_pc = (100.0 * (double)overhead_b) / (double)expected_fl;
-
-        uint32_t tx_ok_cnt   = 0;
-        uint32_t echo_ok_cnt = 0;
+    /* ===================================================================== */
+    /* PHAN 1: DO HIEU NANG & OVERHEAD (800 GOI: RAW 10Hz + SECURE 5/10/20Hz)*/
+    /* ===================================================================== */
+    for (size_t g = 0; g < PERF_GROUP_COUNT; g++) {
+        const perf_group_t *grp = &PERF_GROUPS[g];
+        uint32_t period_ms = 1000U / grp->rate_hz;
+        const char *tgrp   = (grp->mode == BENCH_MODE_RAW) ? "PERF_RAW" : "PERF_SECURE";
+        uint32_t ok_cnt    = 0;
 
         TickType_t last_wake = xTaskGetTickCount();
-        int64_t grp_start_us = esp_timer_get_time();
-        int64_t grp_last_tx_us = grp_start_us;
+        int64_t grp_t0 = esp_timer_get_time();
+        int64_t grp_t1 = grp_t0;
 
-        for (int i = 0; i < PKTS_PER_GROUP; i++) {
+        for (int i = 0; i < PKTS_PER_PERF_GRP; i++) {
             if (i > 0) {
                 vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(period_ms));
             }
-            grp_last_tx_us = esp_timer_get_time();
+            grp_t1 = esp_timer_get_time();
 
-            uint32_t seq_id = (grp->mode == BENCH_MODE_RAW) ? (++raw_seq) : (++secure_seq);
-            pkt_idx++;
+            bool ok = false;
+            if (grp->mode == BENCH_MODE_RAW) {
+                uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
+                uint8_t raw_buf[PROTO_MAX_PAYLOAD_LEN];
+                raw_seq++;
+                payload_build_demo(raw_seq, grp->payload_len, plain);
 
-            bool tx_ok = false, echo_ok = false;
-            size_t flen = 0;
-            int64_t enc_us = 0, rtt_us = 0;
-            echo_rx_t echo = {0};
+                int64_t t0 = esp_timer_get_time();
+                memcpy(raw_buf, plain, grp->payload_len);
+                raw_buf[0] = RAW_MAGIC_0;
+                raw_buf[1] = RAW_MAGIC_1;
+                write_u32_le(&raw_buf[2], raw_seq);
+                raw_buf[6] = grp->payload_len;
+                int64_t t1 = esp_timer_get_time();
 
-            run_single_packet(session_id, grp->mode, seq_id, grp->payload_len,
-                              &tx_ok, &echo_ok, &flen, &enc_us, &echo, &rtt_us);
-
-            if (tx_ok) {
-                tx_ok_cnt++;
+                ok = send_frame_and_log(tgrp, "RAW_BASELINE", grp->rate_hz, BENCH_MODE_RAW,
+                                        raw_buf, grp->payload_len, t0, t1 - t0,
+                                        PROTO_OK, true, true);
+            } else {
+                bool save_h = (g == PERF_GROUP_COUNT - 1 && i >= PKTS_PER_PERF_GRP - REPLAY_HIST_SIZE);
+                ok = send_valid_secure_cmd(tgrp, grp->rate_hz, session_id, &secure_seq,
+                                           grp->payload_len, save_h, true);
             }
-            if (echo_ok) {
-                echo_ok_cnt++;
+            if (ok) {
+                ok_cnt++;
             }
-
-            printf("CSV_BENCH,%lu,%u,%s,%u,%u,%u,%lu,%.2f,%lu,%d,%d,%lld,%lu,%lld,%d,%d\n",
-                   (unsigned long)pkt_idx,
-                   (unsigned int)(g + 1),
-                   mode_str,
-                   (unsigned int)grp->rate_hz,
-                   (unsigned int)grp->payload_len,
-                   (unsigned int)flen,
-                   (unsigned long)overhead_b,
-                   overhead_pc,
-                   (unsigned long)seq_id,
-                   tx_ok ? 1 : 0,
-                   echo_ok ? 1 : 0,
-                   (long long)enc_us,
-                   (unsigned long)echo.uav_proc_us,
-                   (long long)rtt_us,
-                   (int)echo.uav_rssi_dbm,
-                   (int)echo.gs_rssi_dbm);
         }
 
-        double elapsed_s = (double)(grp_last_tx_us - grp_start_us) / 1000000.0;
-        double actual_hz = (elapsed_s > 0.0) ? ((double)(PKTS_PER_GROUP - 1) / elapsed_s) : 0.0;
-        double loss_pct  = 100.0 * (double)(PKTS_PER_GROUP - echo_ok_cnt) / (double)PKTS_PER_GROUP;
-
-        printf("CSV_GROUP,%u,%s,%u,%.2f,%u,%u,%lu,%d,%lu,%lu,%.2f\n",
-               (unsigned int)(g + 1),
-               mode_str,
-               (unsigned int)grp->rate_hz,
-               actual_hz,
-               (unsigned int)grp->payload_len,
-               (unsigned int)expected_fl,
-               (unsigned long)overhead_b,
-               PKTS_PER_GROUP,
-               (unsigned long)tx_ok_cnt,
-               (unsigned long)echo_ok_cnt,
-               loss_pct);
+        double elapsed_s = (double)(grp_t1 - grp_t0) / 1000000.0;
+        double actual_hz = (elapsed_s > 0.0) ? ((double)(PKTS_PER_PERF_GRP - 1) / elapsed_s) : 0.0;
+        printf("PROGRESS,PERF,%u/%u,%s,%uHz,actual=%.2fHz,L=%uB,ok=%lu/%d\n",
+               (unsigned int)(g + 1), (unsigned int)PERF_GROUP_COUNT,
+               tgrp, (unsigned int)grp->rate_hz, actual_hz,
+               (unsigned int)grp->payload_len, (unsigned long)ok_cnt, PKTS_PER_PERF_GRP);
 
         vTaskDelay(pdMS_TO_TICKS(GROUP_PAUSE_MS));
     }
 
-    printf("=== STAGE5_BENCH_DONE (TOTAL=%lu) ===\n", (unsigned long)pkt_idx);
-    ESP_LOGI(TAG, "HOAN TAT GIAI DOAN 5 (%lu goi). Nhan nut Reset neu muon do lai.", (unsigned long)pkt_idx);
+    /* ===================================================================== */
+    /* PHAN 2A: TAN CONG PHAT LAI (100 REPLAY + 4 VALID XEN KE)              */
+    /* ===================================================================== */
+    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
+    uint8_t frame[MAX_PACKET_LEN];
+    size_t  flen = 0;
+
+    for (int i = 0; i < 100; i++) {
+        if ((i % 25) == 0) {
+            send_valid_secure_cmd("ATTACK_REPLAY", 25, session_id, &secure_seq,
+                                  TEST_SIZES[(i / 25) % TEST_SIZE_COUNT], true, true);
+            vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+        }
+
+        int subtype = i % 3;
+        if (subtype == 0 && s_hist_count > 0) {
+            const saved_frame_t *sf = &s_hist[s_hist_count - 1];
+            int64_t t0 = esp_timer_get_time();
+            send_frame_and_log("ATTACK_REPLAY", "REPLAY_LAST_SEQ", 25, BENCH_MODE_SECURE,
+                               sf->buf, sf->len, t0, 0, PROTO_ERR_REPLAY, false, true);
+        } else if (subtype == 1 && s_hist_count > 1) {
+            size_t idx = (size_t)(i % (int)(s_hist_count - 1));
+            const saved_frame_t *sf = &s_hist[idx];
+            int64_t t0 = esp_timer_get_time();
+            send_frame_and_log("ATTACK_REPLAY", "REPLAY_OLD_SEQ", 25, BENCH_MODE_SECURE,
+                               sf->buf, sf->len, t0, 0, PROTO_ERR_REPLAY, false, true);
+        } else {
+            uint8_t plen = TEST_SIZES[i % TEST_SIZE_COUNT];
+            uint32_t old_sess = (session_id > 1) ? (session_id - 1) : 0;
+            uint32_t old_seq  = (uint32_t)(100 + i);
+            payload_build_demo(old_seq, plen, plain);
+            int64_t t0 = esp_timer_get_time();
+            proto_encrypt_and_pack(AES_KEY, old_sess, old_seq, plain, plen, frame, sizeof(frame), &flen);
+            int64_t t1 = esp_timer_get_time();
+            send_frame_and_log("ATTACK_REPLAY", "REPLAY_OLD_SESS", 25, BENCH_MODE_SECURE,
+                               frame, flen, t0, t1 - t0, PROTO_ERR_REPLAY, false, true);
+        }
+        vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+    }
+    printf("PROGRESS,SECURITY,1/4,ATTACK_REPLAY,100_cases_done\n");
+    vTaskDelay(pdMS_TO_TICKS(GROUP_PAUSE_MS));
+
+    /* ===================================================================== */
+    /* PHAN 2B: LOI DUONG TRUYEN CRC-16 (100 CRC FAULTS + 4 VALID XEN KE)    */
+    /* ===================================================================== */
+    for (int i = 0; i < 100; i++) {
+        if ((i % 25) == 0) {
+            send_valid_secure_cmd("FAULT_CRC", 25, session_id, &secure_seq,
+                                  TEST_SIZES[(i / 25) % TEST_SIZE_COUNT], false, true);
+            vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+        }
+
+        uint8_t plen = TEST_SIZES[i % TEST_SIZE_COUNT];
+        secure_seq++;
+        payload_build_demo(secure_seq, plen, plain);
+        int64_t t0 = esp_timer_get_time();
+        proto_encrypt_and_pack(AES_KEY, session_id, secure_seq, plain, plen, frame, sizeof(frame), &flen);
+        int64_t t1 = esp_timer_get_time();
+
+        const char *ctype = "CRC_BITFLIP_CIPHER";
+        int subtype = i % 4;
+        if (subtype == 0) {
+            frame[PROTO_HEADER_LEN + (i % plen)] ^= 0x01;
+            ctype = "CRC_BITFLIP_CIPHER";
+        } else if (subtype == 1) {
+            size_t pos = PROTO_HEADER_LEN + (i % (plen - 3));
+            frame[pos]     ^= 0xAA;
+            frame[pos + 1] ^= 0x55;
+            frame[pos + 2] ^= 0xFF;
+            ctype = "CRC_BURST_3B";
+        } else if (subtype == 2) {
+            size_t tag_off = PROTO_HEADER_LEN + plen;
+            frame[tag_off + (i % PROTO_TAG_LEN)] ^= 0x10;
+            ctype = "CRC_BITFLIP_TAG";
+        } else {
+            frame[flen - 1] ^= 0x80;
+            ctype = "CRC_BAD_CHECKSUM";
+        }
+
+        send_frame_and_log("FAULT_CRC", ctype, 25, BENCH_MODE_SECURE,
+                           frame, flen, t0, t1 - t0, PROTO_ERR_BAD_CRC, false, true);
+        vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+    }
+    printf("PROGRESS,SECURITY,2/4,FAULT_CRC,100_cases_done\n");
+    vTaskDelay(pdMS_TO_TICKS(GROUP_PAUSE_MS));
+
+    /* ===================================================================== */
+    /* PHAN 2C: TAN CONG SUA GOI / GIA MAO / SAI KHOA (100 AUTH + 4 VALID)   */
+    /* ===================================================================== */
+    uint8_t wrong_key[PROTO_AES_KEY_LEN];
+    memcpy(wrong_key, AES_KEY, PROTO_AES_KEY_LEN);
+    wrong_key[0] ^= 0x01;
+
+    for (int i = 0; i < 100; i++) {
+        if ((i % 25) == 0) {
+            send_valid_secure_cmd("ATTACK_AUTH", 25, session_id, &secure_seq,
+                                  TEST_SIZES[(i / 25) % TEST_SIZE_COUNT], false, true);
+            vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+        }
+
+        uint8_t plen = TEST_SIZES[i % TEST_SIZE_COUNT];
+        secure_seq++;
+        payload_build_demo(secure_seq, plen, plain);
+
+        int subtype = i % 4;
+        const char *ctype = "TAMPER_CIPHER";
+        int64_t t0 = esp_timer_get_time();
+        if (subtype == 3) {
+            proto_encrypt_and_pack(wrong_key, session_id, secure_seq, plain, plen, frame, sizeof(frame), &flen);
+            ctype = "WRONG_AES_KEY";
+        } else {
+            proto_encrypt_and_pack(AES_KEY, session_id, secure_seq, plain, plen, frame, sizeof(frame), &flen);
+            if (subtype == 0) {
+                frame[PROTO_HEADER_LEN + (i % plen)] ^= 0x04;
+                update_valid_crc(frame, flen);
+                ctype = "TAMPER_CIPHER";
+            } else if (subtype == 1) {
+                write_u32_le(&frame[6], secure_seq + 500U);
+                update_valid_crc(frame, flen);
+                ctype = "TAMPER_HEADER_AAD";
+            } else {
+                size_t tag_off = PROTO_HEADER_LEN + plen;
+                frame[tag_off + (i % PROTO_TAG_LEN)] ^= 0x20;
+                update_valid_crc(frame, flen);
+                ctype = "TAMPER_TAG";
+            }
+        }
+        int64_t t1 = esp_timer_get_time();
+
+        send_frame_and_log("ATTACK_AUTH", ctype, 25, BENCH_MODE_SECURE,
+                           frame, flen, t0, t1 - t0, PROTO_ERR_AUTH_FAIL, false, true);
+        vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+    }
+    printf("PROGRESS,SECURITY,3/4,ATTACK_AUTH,100_cases_done\n");
+    vTaskDelay(pdMS_TO_TICKS(GROUP_PAUSE_MS));
+
+    /* ===================================================================== */
+    /* PHAN 2D: KHUNG SAI CAU TRUC (80 INVALID FRAMES + 4 VALID XEN KE)      */
+    /* ===================================================================== */
+    for (int i = 0; i < 80; i++) {
+        if ((i % 20) == 0) {
+            send_valid_secure_cmd("FAULT_INVALID", 25, session_id, &secure_seq,
+                                  TEST_SIZES[(i / 20) % TEST_SIZE_COUNT], false, true);
+            vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+        }
+
+        uint8_t plen = TEST_SIZES[i % TEST_SIZE_COUNT];
+        secure_seq++;
+        payload_build_demo(secure_seq, plen, plain);
+        int64_t t0 = esp_timer_get_time();
+        proto_encrypt_and_pack(AES_KEY, session_id, secure_seq, plain, plen, frame, sizeof(frame), &flen);
+        int64_t t1 = esp_timer_get_time();
+
+        int subtype = i % 4;
+        const char *ctype = "INVALID_BAD_SOF";
+        proto_err_t exp_e = PROTO_ERR_BAD_SOF;
+        size_t send_len   = flen;
+
+        if (subtype == 0) {
+            frame[0] = 0xDE;
+            frame[1] = 0xAD;
+            update_valid_crc(frame, flen);
+            ctype = "INVALID_BAD_SOF";
+            exp_e = PROTO_ERR_BAD_SOF;
+        } else if (subtype == 1) {
+            frame[10] = (i % 8 < 4) ? 10 : 200;
+            update_valid_crc(frame, flen);
+            ctype = "INVALID_LEN_RANGE";
+            exp_e = PROTO_ERR_BAD_LENGTH;
+        } else if (subtype == 2) {
+            send_len = 12;
+            ctype = "INVALID_TRUNCATED";
+            exp_e = PROTO_ERR_BAD_LENGTH;
+        } else {
+            memset(&frame[flen], 0xEE, 170 - flen);
+            send_len = 170;
+            ctype = "INVALID_OVERSIZED";
+            exp_e = PROTO_ERR_BAD_LENGTH;
+        }
+
+        send_frame_and_log("FAULT_INVALID", ctype, 25, BENCH_MODE_SECURE,
+                           frame, send_len, t0, t1 - t0, exp_e, false, true);
+        vTaskDelay(pdMS_TO_TICKS(ATTACK_GAP_MS));
+    }
+    printf("PROGRESS,SECURITY,4/4,FAULT_INVALID,80_cases_done\n");
+
+    printf("=== UNIFIED_TEST_DONE (TOTAL=%lu) ===\n", (unsigned long)s_pkt_idx);
+    ESP_LOGI(TAG, "HOAN TAT TOAN BO (%lu goi). Nhan Reset de chay lai.", (unsigned long)s_pkt_idx);
 }

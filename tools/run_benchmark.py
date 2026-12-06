@@ -20,19 +20,55 @@ BAUD = 115200
 ESPTOOL_PY = r"C:\Espressif\frameworks\esp-idf-v5.4.5\components\esptool_py\esptool\esptool.py"
 
 CSV_COLUMNS = [
-    "mode",        # RAW_BASELINE or UAV2_SECURE
-    "rate_hz",     # Target command rate: 5, 10, 20 Hz
-    "payload_len", # Application payload size: 16, 32, 64, 128 B
-    "frame_len",   # Total wire frame length: L (Raw) or 29+L (Secure)
-    "overhead_b",  # Protocol byte overhead: 0 (Raw) or 29 (Secure)
-    "seq_id",      # Packet sequence number
-    "cmd_ok",      # 1 if UAV received & accepted command, 0 if lost (GS->UAV)
-    "echo_ok",     # 1 if GS received 14B RTT echo within 40 ms, 0 if timeout
-    "enc_us",      # GS encrypt + pack time (us)
-    "dec_us",      # UAV unpack + auth + decrypt time (us)
-    "rtt_ms",      # Measured round-trip latency (ms), empty if echo_ok=0
-    "rssi_dbm",    # RF signal strength at UAV (dBm)
+    # 1. Nhom kiem thu & kieu tan cong
+    "pkt_idx",
+    "test_group",
+    "case_type",
+    "rate_hz",
+    # 2. 7 thanh phan ben trong Frame tren song
+    "sof_hex",
+    "session_id",
+    "seq_id",
+    "payload_len",
+    "cipher_hex",
+    "tag_hex",
+    "crc16_hex",
+    # 3. Tieu chi danh gia Hieu nang, Overhead & Bao mat
+    "frame_len",
+    "overhead_b",
+    "overhead_pct",
+    "enc_us",
+    "dec_us",
+    "rtt_ms",
+    "rssi_dbm",
+    "expected_result",
+    "uav_result",
+    "blocked_layer",
+    "pass",
 ]
+
+STATUS_MAP = {
+    0: "OK",
+    2: "BAD_SOF",
+    3: "BAD_LENGTH",
+    4: "CRC_ERROR",
+    5: "REPLAY",
+    6: "AUTH_FAILED",
+}
+
+
+def code_to_layer(is_raw, code):
+    if is_raw:
+        return "RAW_OK" if code == 0 else "LOST"
+    if code == 0:
+        return "L4_ACCEPTED"
+    if code in (2, 3, 4):
+        return "L1_FRAME_CRC"
+    if code == 5:
+        return "L2_REPLAY"
+    if code == 6:
+        return "L3_AES_GCM"
+    return "L1_INVALID"
 
 
 def percentile(values, p):
@@ -63,7 +99,6 @@ def auto_detect_ports():
 
 def read_uav_thread(uav_port, stop_evt, uav_lines, ready_evt):
     ser = serial.Serial(uav_port, BAUD, timeout=0.1)
-    # Clean hardware reset for CP210x ESP32
     ser.setDTR(False)
     ser.setRTS(True)
     time.sleep(0.12)
@@ -140,72 +175,62 @@ def find_plot_python():
     return None
 
 
-def print_summary_table(rows):
-    groups = {}
-    for r in rows:
-        key = (r["mode"], r["rate_hz"], r["payload_len"])
-        groups.setdefault(key, []).append(r)
+def print_summary(rows):
+    # 1. Performance & Overhead summary
+    perf_rows = [r for r in rows if r["test_group"] in ("PERF_RAW", "PERF_SECURE")]
+    perf_groups = {}
+    for r in perf_rows:
+        perf_groups.setdefault((r["test_group"], r["rate_hz"], r["payload_len"]), []).append(r)
 
-    print("\n================ KET QUA BENCHMARK GIAI DOAN 5 ================")
-    header = (
-        f"{'Mode':<12} {'Hz':>3} {'L(B)':>4} {'Frm':>4} {'OH%':>6} "
-        f"{'CmdLoss':>8} {'Enc(us)':>8} {'Dec(us)':>8} {'RTT_Avg':>8} {'RTT_P95':>8} {'RSSI':>5}"
-    )
-    print(header)
-    print("-" * len(header))
-
-    order_modes = {"RAW_BASELINE": 0, "UAV2_SECURE": 1}
-    for key in sorted(groups.keys(), key=lambda x: (order_modes.get(x[0], 9), x[1], x[2])):
-        g = groups[key]
-        mode, rate, plen = key
+    print("\n================ 1. HIEU NANG & OVERHEAD (800 GOI) ================")
+    hdr = f"{'Group':<12} {'Hz':>3} {'L(B)':>4} {'Frm':>4} {'OH%':>6} {'Loss':>7} {'Enc(us)':>8} {'Dec(us)':>8} {'RTT_Avg':>8} {'RTT_P95':>8}"
+    print(hdr)
+    print("-" * len(hdr))
+    for key in sorted(perf_groups.keys(), key=lambda x: (0 if x[0] == "PERF_RAW" else 1, x[1], x[2])):
+        g = perf_groups[key]
+        grp, hz, plen = key
         flen = g[0]["frame_len"]
-        oh_pct = 100.0 * g[0]["overhead_b"] / flen
-        n = len(g)
-        cmd_ok = sum(r["cmd_ok"] for r in g)
-        cmd_loss = 100.0 * (n - cmd_ok) / n
-        enc_avg = statistics.mean(r["enc_us"] for r in g)
-        dec_vals = [r["dec_us"] for r in g if r["cmd_ok"] == 1 or r["echo_ok"] == 1]
-        dec_avg = statistics.mean(dec_vals) if dec_vals else 0.0
-        rtts = [float(r["rtt_ms"]) for r in g if r["echo_ok"] == 1 and r["rtt_ms"] != ""]
-        rtt_avg = statistics.mean(rtts) if rtts else 0.0
+        oh_pct = g[0]["overhead_pct"]
+        ok = sum(1 for r in g if r["uav_result"] == "OK")
+        loss = 100.0 * (len(g) - ok) / len(g)
+        enc_m = statistics.mean(r["enc_us"] for r in g)
+        dec_vals = [r["dec_us"] for r in g if r["dec_us"] > 0]
+        dec_m = statistics.mean(dec_vals) if dec_vals else 0.0
+        rtts = [float(r["rtt_ms"]) for r in g if r["rtt_ms"] != ""]
+        rtt_m = statistics.mean(rtts) if rtts else 0.0
         rtt_p95 = percentile(rtts, 95) if rtts else 0.0
-        rssis = [r["rssi_dbm"] for r in g if r["rssi_dbm"] != 0]
-        rssi_avg = statistics.mean(rssis) if rssis else 0.0
-
         print(
-            f"{mode:<12} {rate:>3} {plen:>4} {flen:>4} {oh_pct:>5.1f}% "
-            f"{cmd_loss:>7.2f}% {enc_avg:>8.1f} {dec_avg:>8.1f} "
-            f"{rtt_avg:>7.3f}ms {rtt_p95:>7.3f}ms {rssi_avg:>5.1f}"
+            f"{grp:<12} {hz:>3} {plen:>4} {flen:>4} {oh_pct:>5.1f}% {loss:>6.2f}% "
+            f"{enc_m:>8.1f} {dec_m:>8.1f} {rtt_m:>7.3f}ms {rtt_p95:>7.3f}ms"
         )
 
-    # A/B latency overhead at 10 Hz
-    print("\n--- SO SANH A/B OVERHEAD TAI 10 Hz (UAV2_SECURE vs RAW_BASELINE) ---")
-    for plen in [16, 32, 64, 128]:
-        raw_g = groups.get(("RAW_BASELINE", 10, plen), [])
-        sec_g = groups.get(("UAV2_SECURE", 10, plen), [])
-        if not raw_g or not sec_g:
-            continue
-        raw_rtts = [float(r["rtt_ms"]) for r in raw_g if r["echo_ok"] == 1 and r["rtt_ms"] != ""]
-        sec_rtts = [float(r["rtt_ms"]) for r in sec_g if r["echo_ok"] == 1 and r["rtt_ms"] != ""]
-        if not raw_rtts or not sec_rtts:
-            continue
-        d_avg = statistics.mean(sec_rtts) - statistics.mean(raw_rtts)
-        d_p95 = percentile(sec_rtts, 95) - percentile(raw_rtts, 95)
-        crypto_ms = (
-            statistics.mean(r["enc_us"] for r in sec_g)
-            + statistics.mean(r["dec_us"] for r in sec_g if r["cmd_ok"] == 1)
-        ) / 1000.0
-        print(
-            f"  L={plen:>3} B | Raw RTT={statistics.mean(raw_rtts):.3f} ms -> "
-            f"Secure RTT={statistics.mean(sec_rtts):.3f} ms | "
-            f"Delta Mean={d_avg:+.3f} ms (P95 {d_p95:+.3f} ms) | "
-            f"Crypto(Enc+Dec)={crypto_ms:.3f} ms"
-        )
+    # 2. Security & Attack summary
+    sec_rows = [r for r in rows if r["test_group"] not in ("PERF_RAW", "PERF_SECURE") and r["case_type"] != "VALID_CMD"]
+    sec_by_case = {}
+    for r in sec_rows:
+        sec_by_case.setdefault((r["test_group"], r["case_type"]), []).append(r)
+
+    print("\n================ 2. BAO MAT & TAN CONG (380 GOI LOI/TAN CONG) ================")
+    hdr2 = f"{'Group':<14} {'Attack / Fault Case':<21} {'Count':>5} {'Pass':>5} {'Rate':>7} {'Layer':<13} {'Dec_Avg(us)':>11}"
+    print(hdr2)
+    print("-" * len(hdr2))
+    for (grp, ctype) in sorted(sec_by_case.keys()):
+        g = sec_by_case[(grp, ctype)]
+        n = len(g)
+        passed = sum(r["pass"] for r in g)
+        rate = 100.0 * passed / n if n else 0.0
+        layer = g[0]["blocked_layer"]
+        dec_vals = [r["dec_us"] for r in g if r["dec_us"] > 0]
+        dec_m = statistics.mean(dec_vals) if dec_vals else 0.0
+        print(f"{grp:<14} {ctype:<21} {n:>5} {passed:>5} {rate:>6.1f}% {layer:<13} {dec_m:>11.1f}")
+
+    total_pass = sum(r["pass"] for r in rows)
+    print(f"\nTONG KET CHUNG: {total_pass}/{len(rows)} goi dat dung ky vong ({100.0 * total_pass / max(1, len(rows)):.2f}%)")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Run Stage 5 UAV-2 hardware benchmark, update single CSV, and redraw charts."
+        description="Run unified UAV-2 hardware test (Performance + Overhead + Security), update single CSV, and plot charts."
     )
     parser.add_argument("--gs-port", help="Ground Station ESP32-S3 COM port (auto-detect if omitted)")
     parser.add_argument("--uav-port", help="UAV Simulator ESP32 COM port (auto-detect if omitted)")
@@ -215,7 +240,6 @@ def main():
     auto_gs, auto_uav = auto_detect_ports()
     gs_port = args.gs_port or auto_gs
     uav_port = args.uav_port or auto_uav
-
     os.makedirs(DOCS_DIR, exist_ok=True)
 
     uav_lines = []
@@ -233,26 +257,22 @@ def main():
     else:
         print("      Canh bao: chua thay header UAV sau 8s, tiep tuc thu...")
 
-    print(f"[2/4] Dang reset Ground Station ({gs_port}) va bat dau thu 800 goi (~95 giay)...")
+    print(f"[2/4] Dang reset Ground Station ({gs_port}) va chay bo kiem thu hop nhat (~115 giay)...")
     reset_gs_esptool(gs_port)
     gs_ser = open_gs_with_retry(gs_port, timeout_s=10.0)
 
     done = False
     t0 = time.time()
     try:
-        while time.time() - t0 < 200.0:
+        while time.time() - t0 < 240.0:
             raw = gs_ser.readline()
             if not raw:
                 continue
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             gs_lines.append(line)
-            if line.startswith("CSV_GROUP,"):
-                p = line.split(",")
-                print(
-                    f"      Nhom {int(p[1]):>2}/16 | {p[2]:<12} | {p[3]:>2}Hz (thuc={p[4]}Hz) "
-                    f"| L={p[5]:>3}B (frame={p[6]:>3}B) | echo={p[10]}/{p[8]}"
-                )
-            elif "STAGE5_BENCH_DONE" in line:
+            if line.startswith("PROGRESS,"):
+                print("     ", line.replace("PROGRESS,", ""))
+            elif "UNIFIED_TEST_DONE" in line:
                 done = True
                 break
     finally:
@@ -263,82 +283,110 @@ def main():
     t_uav.join(timeout=3.0)
 
     if not done:
-        print("ERROR: Chua nhan duoc tin hieu STAGE5_BENCH_DONE!")
+        print("ERROR: Chua nhan duoc UNIFIED_TEST_DONE truoc timeout!")
         sys.exit(1)
 
-    # Index UAV received packets by (mode, seq_id) to measure exact GS->UAV command delivery
+    # Index UAV log for fallback reconciliation if any 14B return echo timed out
     uav_map = {}
     for line in uav_lines:
-        if not line.startswith("CSV_UAV_BENCH,"):
+        if not line.startswith("CSV_UAV,"):
             continue
         p = line.split(",")
-        if len(p) < 10:
+        if len(p) < 8:
             continue
-        mode = p[2]
-        seq_id = int(p[4])
-        uav_map[(mode, seq_id)] = {
-            "dec_us": int(p[7]),
-            "rssi_dbm": int(p[8]),
-            "ok": 1 if p[9] == "OK" else 0,
+        uav_map[(int(p[2]), int(p[3]))] = {
+            "dec_us": int(p[5]),
+            "rssi_dbm": int(p[6]),
+            "status_code": int(p[7]),
         }
 
-    # Build lean 12-column dataset
     rows = []
     for line in gs_lines:
-        if not line.startswith("CSV_BENCH,"):
+        if not line.startswith("CSV_ROW,"):
             continue
         p = line.split(",")
-        if len(p) < 17:
+        if len(p) < 24:
             continue
-        mode = p[3]
-        rate_hz = int(p[4])
-        payload_len = int(p[5])
-        frame_len = int(p[6])
-        overhead_b = int(p[7])
-        seq_id = int(p[9])
-        echo_ok = int(p[11])
-        enc_us = int(p[12])
-        dec_us = int(p[13])
-        rtt_us = int(p[14])
-        rssi_dbm = int(p[15])
 
-        uinfo = uav_map.get((mode, seq_id))
-        cmd_ok = 1 if (echo_ok == 1 or (uinfo and uinfo["ok"] == 1)) else 0
-        if dec_us == 0 and uinfo:
-            dec_us = uinfo["dec_us"]
-        if rssi_dbm == 0 and uinfo:
-            rssi_dbm = uinfo["rssi_dbm"]
+        test_group = p[2]
+        is_raw = (test_group == "PERF_RAW")
+        seq_id = int(p[7])
+        echo_ok = int(p[23])
+        dec_us = int(p[16])
+        rtt_ms_str = p[17] if echo_ok == 1 else ""
+        rssi_dbm = int(p[18])
+        expected_res = p[19]
+        uav_res = p[20]
+        blocked_layer = p[21]
+        pass_flag = int(p[22])
+
+        # Reconcile from UAV log if return echo dropped even though UAV received & processed packet
+        if echo_ok == 0:
+            uinfo = uav_map.get((0 if is_raw else 1, seq_id))
+            if uinfo:
+                code = uinfo["status_code"]
+                uav_res = STATUS_MAP.get(code, "INVALID")
+                blocked_layer = code_to_layer(is_raw, code)
+                dec_us = uinfo["dec_us"]
+                rssi_dbm = uinfo["rssi_dbm"]
+                pass_flag = 1 if uav_res == expected_res else 0
 
         rows.append({
-            "mode": mode,
-            "rate_hz": rate_hz,
-            "payload_len": payload_len,
-            "frame_len": frame_len,
-            "overhead_b": overhead_b,
+            "pkt_idx": int(p[1]),
+            "test_group": test_group,
+            "case_type": p[3],
+            "rate_hz": int(p[4]),
+            "sof_hex": p[5],
+            "session_id": int(p[6]),
             "seq_id": seq_id,
-            "cmd_ok": cmd_ok,
-            "echo_ok": echo_ok,
-            "enc_us": enc_us,
+            "payload_len": int(p[8]),
+            "cipher_hex": p[9],
+            "tag_hex": p[10],
+            "crc16_hex": p[11],
+            "frame_len": int(p[12]),
+            "overhead_b": int(p[13]),
+            "overhead_pct": float(p[14]),
+            "enc_us": int(p[15]),
             "dec_us": dec_us,
-            "rtt_ms": f"{rtt_us / 1000.0:.3f}" if echo_ok == 1 else "",
+            "rtt_ms": rtt_ms_str,
             "rssi_dbm": rssi_dbm,
+            "expected_result": expected_res,
+            "uav_result": uav_res,
+            "blocked_layer": blocked_layer,
+            "pass": pass_flag,
         })
 
-    # Write SINGLE clean CSV atomically (temp file -> replace)
     tmp_csv = CSV_PATH + ".tmp"
     with open(tmp_csv, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    os.replace(tmp_csv, CSV_PATH)
 
-    print(f"\n[3/4] Da cap nhat file CSV duy nhat ({len(rows)} dong): {CSV_PATH}")
-    print_summary_table(rows)
+    saved_ok = False
+    while not saved_ok:
+        try:
+            os.replace(tmp_csv, CSV_PATH)
+            saved_ok = True
+        except PermissionError:
+            try:
+                shutil.copyfile(tmp_csv, CSV_PATH)
+                os.remove(tmp_csv)
+                saved_ok = True
+            except PermissionError:
+                print(f"\n[CANH BAO] File {CSV_PATH} dang bi khoa (co the dang mo trong Excel).")
+                if sys.stdin.isatty():
+                    input("  -> Hay dong file trong Excel roi nhan Enter de thu ghi lai...")
+                else:
+                    print(f"  -> Du lieu moi van duoc giu an toan tai: {tmp_csv}")
+                    sys.exit(2)
+
+    print(f"\n[3/4] Da cap nhat file CSV duy nhat ({len(rows)} dong, {len(CSV_COLUMNS)} cot): {CSV_PATH}")
+    print_summary(rows)
 
     if not args.no_plot and os.path.exists(PLOT_SCRIPT):
         plot_py = find_plot_python()
         if plot_py:
-            print(f"\n[4/4] Dang ve lai cac bieu do danh gia tu {os.path.basename(CSV_PATH)}...")
+            print(f"\n[4/4] Dang ve lai 3 bieu do danh gia tu {os.path.basename(CSV_PATH)}...")
             res = subprocess.run([plot_py, PLOT_SCRIPT], check=False)
             if res.returncode != 0:
                 print("Canh bao: ve bieu do that bai (exit code", res.returncode, ")")
