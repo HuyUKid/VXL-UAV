@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_event.h"
@@ -8,6 +9,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link_config.h"
@@ -17,36 +19,76 @@
 #include "proto_crypto.h"
 #include "proto_frame.h"
 
-static const char *TAG = "GS_CSV_TEST";
+static const char *TAG = "GS_STAGE5_BENCH";
 
 static const uint8_t UAV_MAC[MAC_ADDR_LEN] = UAV_MAC_ADDR;
 static const uint8_t AES_KEY[PROTO_AES_KEY_LEN] = PROTO_AES_PSK_INIT;
-static SemaphoreHandle_t g_tx_done_sem = NULL;
-static volatile bool g_tx_send_ok = false;
 
-static const uint8_t TEST_SIZES[] = { 16, 32, 64, 128 };
-#define TEST_SIZE_COUNT   (sizeof(TEST_SIZES) / sizeof(TEST_SIZES[0]))
+/* Che do do doi chung: 0 = Raw ESP-NOW (0 B overhead), 1 = UAV-2 Secure (29 B overhead) */
+#define BENCH_MODE_RAW      0
+#define BENCH_MODE_SECURE   1
 
-/* Khoang cach 45 ms/goi de kip in tron ven tung dong CSV chi tiet (115200 baud) ma khong rot goi */
-#define TX_GAP_MS         45
-#define SUITE_PAUSE_MS    1800
+/* Byte nhan dien cho goi Raw Baseline va goi Echo 14 byte do RTT */
+#define RAW_MAGIC_0         0xCC
+#define RAW_MAGIC_1         0x33
+#define ECHO_MAGIC_0        0xBB
+#define ECHO_MAGIC_1        0x66
+#define BENCH_ECHO_LEN      14
 
-/* Bo nho truot luu 5 goi hop le gan nhat de test Replay da dang (seq-1, seq-3, seq-5...) */
-#define REPLAY_HIST_SIZE  5
+#define PKTS_PER_GROUP      50
+#define ECHO_TIMEOUT_MS     40   /* < 50 ms (chu ky cua 20 Hz) de khong troi nhip */
+#define WARMUP_PKTS         3
+#define GROUP_PAUSE_MS      400
+
 typedef struct {
-    uint8_t buf[PROTO_MAX_FRAME_LEN];
-    size_t  len;
-} saved_frame_t;
+    int64_t  rx_ts_us;
+    uint8_t  mode;
+    uint8_t  payload_len;
+    uint32_t seq_id;
+    uint32_t uav_proc_us;
+    int8_t   uav_rssi_dbm;
+    int8_t   gs_rssi_dbm;
+    uint8_t  uav_status;
+} echo_rx_t;
 
-static saved_frame_t s_hist[REPLAY_HIST_SIZE];
-static size_t s_hist_count = 0;
-static uint32_t s_pkt_idx = 0;
+typedef struct {
+    uint8_t     mode;
+    uint16_t    rate_hz;
+    uint8_t     payload_len;
+} bench_group_t;
 
-/* --- Cac ham nho doc/ghi Little-Endian --- */
-static uint16_t read_u16_le(const uint8_t *b)
-{
-    return (uint16_t)b[0] | ((uint16_t)b[1] << 8);
-}
+/* 16 nhom do = 800 goi thuc te:
+ * - Nhom 1..4  : RAW_BASELINE @ 10 Hz (16, 32, 64, 128 B) -> moc doi chung Overhead
+ * - Nhom 5..8  : UAV2_SECURE  @  5 Hz (16, 32, 64, 128 B) -> muc toi thieu >= 5 Hz
+ * - Nhom 9..12 : UAV2_SECURE  @ 10 Hz (16, 32, 64, 128 B) -> so A/B truc tiep voi Raw
+ * - Nhom 13..16: UAV2_SECURE  @ 20 Hz (16, 32, 64, 128 B) -> tan suat cao 4x spec
+ */
+static const bench_group_t BENCH_GROUPS[] = {
+    { BENCH_MODE_RAW,    10,  16 },
+    { BENCH_MODE_RAW,    10,  32 },
+    { BENCH_MODE_RAW,    10,  64 },
+    { BENCH_MODE_RAW,    10, 128 },
+
+    { BENCH_MODE_SECURE,  5,  16 },
+    { BENCH_MODE_SECURE,  5,  32 },
+    { BENCH_MODE_SECURE,  5,  64 },
+    { BENCH_MODE_SECURE,  5, 128 },
+
+    { BENCH_MODE_SECURE, 10,  16 },
+    { BENCH_MODE_SECURE, 10,  32 },
+    { BENCH_MODE_SECURE, 10,  64 },
+    { BENCH_MODE_SECURE, 10, 128 },
+
+    { BENCH_MODE_SECURE, 20,  16 },
+    { BENCH_MODE_SECURE, 20,  32 },
+    { BENCH_MODE_SECURE, 20,  64 },
+    { BENCH_MODE_SECURE, 20, 128 },
+};
+#define BENCH_GROUP_COUNT (sizeof(BENCH_GROUPS) / sizeof(BENCH_GROUPS[0]))
+
+static SemaphoreHandle_t g_tx_done_sem = NULL;
+static volatile bool     g_tx_send_ok  = false;
+static QueueHandle_t     g_echo_queue  = NULL;
 
 static uint32_t read_u32_le(const uint8_t *b)
 {
@@ -61,15 +103,7 @@ static void write_u32_le(uint8_t *b, uint32_t v)
     b[3] = (uint8_t)((v >> 24) & 0xFF);
 }
 
-static void update_valid_crc(uint8_t *buf, size_t frame_len)
-{
-    size_t crc_off = frame_len - PROTO_CRC_LEN;
-    uint16_t crc = proto_crc16_ccitt(buf, crc_off);
-    buf[crc_off]     = (uint8_t)(crc & 0xFF);
-    buf[crc_off + 1] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-/* [HAM 1] Callback ESP-NOW mo khoa Binary Semaphore ngay khi gui xong */
+/* [HAM 1] Callback bao ket qua gui ESP-NOW */
 static void on_data_sent(const uint8_t *mac_addr, esp_now_send_status_t status)
 {
     (void)mac_addr;
@@ -79,7 +113,39 @@ static void on_data_sent(const uint8_t *mac_addr, esp_now_send_status_t status)
     }
 }
 
-/* [HAM 2] Doc va tang SessionID trong NVS moi lan khoi dong */
+/* [HAM 2] Callback nhan goi Echo 14 byte tu UAV: chot moc thoi gian ngay tai callback de do RTT chinh xac */
+static void on_data_recv(const esp_now_recv_info_t *info, const uint8_t *data, int data_len)
+{
+    int64_t now_us = esp_timer_get_time();
+
+    if (g_echo_queue == NULL || info == NULL || data == NULL) {
+        return;
+    }
+    if (data_len != BENCH_ECHO_LEN) {
+        return;
+    }
+    if (memcmp(info->src_addr, UAV_MAC, MAC_ADDR_LEN) != 0) {
+        return;
+    }
+    if (data[0] != ECHO_MAGIC_0 || data[1] != ECHO_MAGIC_1) {
+        return;
+    }
+
+    echo_rx_t echo = {
+        .rx_ts_us     = now_us,
+        .mode         = data[2],
+        .payload_len  = data[3],
+        .seq_id       = read_u32_le(&data[4]),
+        .uav_proc_us  = read_u32_le(&data[8]),
+        .uav_rssi_dbm = (int8_t)data[12],
+        .gs_rssi_dbm  = (info->rx_ctrl != NULL) ? (int8_t)info->rx_ctrl->rssi : 0,
+        .uav_status   = data[13],
+    };
+
+    xQueueSend(g_echo_queue, &echo, 0);
+}
+
+/* [HAM 3] Doc va tang SessionID trong NVS moi lan khoi dong Ground Station */
 static uint32_t load_and_increment_session_id(void)
 {
     nvs_handle_t handle;
@@ -100,7 +166,7 @@ static uint32_t load_and_increment_session_id(void)
     return session_id;
 }
 
-/* [HAM 3] Khoi tao NVS, Wi-Fi STA (Channel 1) va ESP-NOW */
+/* [HAM 4] Khoi tao NVS, Wi-Fi STA (Channel 1) va ESP-NOW 2 chieu (gui lenh + nhan echo) */
 static void init_wifi_and_espnow(void)
 {
     esp_err_t ret = nvs_flash_init();
@@ -123,361 +189,227 @@ static void init_wifi_and_espnow(void)
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     g_tx_done_sem = xSemaphoreCreateBinary();
-    configASSERT(g_tx_done_sem != NULL);
+    g_echo_queue  = xQueueCreate(8, sizeof(echo_rx_t));
+    configASSERT(g_tx_done_sem != NULL && g_echo_queue != NULL);
 
     ESP_ERROR_CHECK(esp_now_init());
     ESP_ERROR_CHECK(esp_now_register_send_cb(on_data_sent));
+    ESP_ERROR_CHECK(esp_now_register_recv_cb(on_data_recv));
 
     esp_now_peer_info_t peer = {0};
     memcpy(peer.peer_addr, UAV_MAC, MAC_ADDR_LEN);
     peer.channel = WIFI_CHANNEL;
-    peer.ifidx = WIFI_IF_STA;
+    peer.ifidx   = WIFI_IF_STA;
     peer.encrypt = false;
     ESP_ERROR_CHECK(esp_now_add_peer(&peer));
 }
 
-/*
- * [HAM 4] Gui 1 khung qua ESP-NOW va in 1 dong CSV_TX ghi day du tung thanh phan khung:
- *   pkt_idx,suite,case_type,expected_uav,sof_hex,session_id,seq_id,payload_len,
- *   frame_len,cipher4_hex,tag4_hex,crc16_hex,enc_us,tx_cb_ok
- */
-static bool send_and_log_csv(const char *suite_name,
-                             const char *case_type,
-                             const char *expected_uav,
-                             const uint8_t *buf,
-                             size_t len,
-                             int64_t enc_us)
+/* [HAM 5] Gui 1 goi (Raw hoac Secure) va cho nhan Echo 14 byte de do RTT */
+static void run_single_packet(uint32_t session_id,
+                              uint8_t mode,
+                              uint32_t seq_id,
+                              uint8_t payload_len,
+                              bool *out_tx_ok,
+                              bool *out_echo_ok,
+                              size_t *out_frame_len,
+                              int64_t *out_enc_us,
+                              echo_rx_t *out_echo,
+                              int64_t *out_rtt_us)
 {
-    s_pkt_idx++;
+    uint8_t plain_buf[PROTO_MAX_PAYLOAD_LEN];
+    uint8_t tx_buf[PROTO_MAX_FRAME_LEN];
+    size_t  tx_len = 0;
 
+    /* Dung cung 1 nguon tao payload de giu kien truc tach lop */
+    payload_build_demo(seq_id, payload_len, plain_buf);
+
+    /* Xa sach cac goi echo cu (neu co) truoc khi bat dau do */
+    xQueueReset(g_echo_queue);
     xSemaphoreTake(g_tx_done_sem, 0);
     g_tx_send_ok = false;
 
-    bool sent = false;
-    if (esp_now_send(UAV_MAC, buf, len) == ESP_OK) {
-        if (xSemaphoreTake(g_tx_done_sem, pdMS_TO_TICKS(100)) == pdTRUE) {
-            sent = g_tx_send_ok;
+    int64_t t_start = esp_timer_get_time();
+
+    if (mode == BENCH_MODE_RAW) {
+        /* Goi Raw Baseline: tong do dai dung bang payload_len (0 B overhead bao mat) */
+        memcpy(tx_buf, plain_buf, payload_len);
+        tx_buf[0] = RAW_MAGIC_0;
+        tx_buf[1] = RAW_MAGIC_1;
+        write_u32_le(&tx_buf[2], seq_id);
+        tx_buf[6] = payload_len;
+        tx_len = payload_len;
+    } else {
+        proto_err_t err = proto_encrypt_and_pack(AES_KEY, session_id, seq_id,
+                                                 plain_buf, payload_len,
+                                                 tx_buf, sizeof(tx_buf), &tx_len);
+        if (err != PROTO_OK) {
+            *out_tx_ok   = false;
+            *out_echo_ok = false;
+            *out_frame_len = 0;
+            *out_enc_us  = 0;
+            *out_rtt_us  = 0;
+            return;
         }
     }
 
-    /* Trich xuat cac truong thuc te dang bay tren song de ghi vao CSV */
-    uint8_t sof0 = (len >= 1) ? buf[0] : 0;
-    uint8_t sof1 = (len >= 2) ? buf[1] : 0;
-    uint32_t f_sess = (len >= 6) ? read_u32_le(&buf[2]) : 0;
-    uint32_t f_seq  = (len >= 10) ? read_u32_le(&buf[6]) : 0;
-    uint8_t f_plen  = (len >= 11) ? buf[10] : 0;
+    int64_t t_after_enc = esp_timer_get_time();
+    *out_enc_us    = t_after_enc - t_start;
+    *out_frame_len = tx_len;
 
-    uint8_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
-    if (len >= PROTO_HEADER_LEN + 4) {
-        c0 = buf[PROTO_HEADER_LEN + 0];
-        c1 = buf[PROTO_HEADER_LEN + 1];
-        c2 = buf[PROTO_HEADER_LEN + 2];
-        c3 = buf[PROTO_HEADER_LEN + 3];
-    }
-
-    uint8_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-    size_t tag_off = PROTO_HEADER_LEN + f_plen;
-    if (f_plen >= PROTO_MIN_PAYLOAD_LEN && f_plen <= PROTO_MAX_PAYLOAD_LEN &&
-        len >= tag_off + 4) {
-        t0 = buf[tag_off + 0];
-        t1 = buf[tag_off + 1];
-        t2 = buf[tag_off + 2];
-        t3 = buf[tag_off + 3];
-    }
-
-    uint16_t f_crc = (len >= 2) ? read_u16_le(&buf[len - 2]) : 0;
-
-    printf("CSV_TX,%lu,%s,%s,%s,%02X%02X,%lu,%lu,%u,%u,%02X%02X%02X%02X,%02X%02X%02X%02X,0x%04X,%lld,%d\n",
-           (unsigned long)s_pkt_idx,
-           suite_name,
-           case_type,
-           expected_uav,
-           (unsigned int)sof0, (unsigned int)sof1,
-           (unsigned long)f_sess,
-           (unsigned long)f_seq,
-           (unsigned int)f_plen,
-           (unsigned int)len,
-           (unsigned int)c0, (unsigned int)c1, (unsigned int)c2, (unsigned int)c3,
-           (unsigned int)t0, (unsigned int)t1, (unsigned int)t2, (unsigned int)t3,
-           (unsigned int)f_crc,
-           (long long)enc_us,
-           sent ? 1 : 0);
-
-    vTaskDelay(pdMS_TO_TICKS(TX_GAP_MS));
-    return sent;
-}
-
-/* Ham gui 1 goi hop le, luu vao lich su Replay (5 goi gan nhat) */
-static void send_one_valid(const char *suite_name,
-                           uint32_t session_id,
-                           uint32_t *seq_id,
-                           uint8_t target_len)
-{
-    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t tx_buf[PROTO_MAX_FRAME_LEN];
-    uint8_t plen = payload_build_demo(*seq_id, target_len, plain);
-    size_t flen = 0;
-
-    int64_t t0 = esp_timer_get_time();
-    proto_err_t err = proto_encrypt_and_pack(AES_KEY, session_id, *seq_id,
-                                             plain, plen, tx_buf, sizeof(tx_buf), &flen);
-    int64_t enc_us = esp_timer_get_time() - t0;
-
-    if (err == PROTO_OK) {
-        if (send_and_log_csv(suite_name, "VALID_CMD", "OK", tx_buf, flen, enc_us)) {
-            /* Luu vao hang doi lich su 5 goi hop le gan nhat */
-            size_t slot = s_hist_count % REPLAY_HIST_SIZE;
-            memcpy(s_hist[slot].buf, tx_buf, flen);
-            s_hist[slot].len = flen;
-            s_hist_count++;
+    bool tx_ok = false;
+    if (esp_now_send(UAV_MAC, tx_buf, tx_len) == ESP_OK) {
+        if (xSemaphoreTake(g_tx_done_sem, pdMS_TO_TICKS(30)) == pdTRUE) {
+            tx_ok = g_tx_send_ok;
         }
     }
-    (*seq_id)++;
-}
+    *out_tx_ok = tx_ok;
 
-/*
- * [SUITE 1] REPLAY ATTACK DA DANG (20 hop le xen ke + 100 ca Replay = 120 goi):
- *   - Moi 5 goi Replay xen 1 goi hop le moi -> kiem chung goi that & goi gia tron lan nhau!
- *   - 3 kieu Replay: phat lai goi gan nhat (seq-1), goi cu hon (seq-2..5), va goi cua phien cu (sess-1).
- */
-static void run_suite_replay(uint32_t session_id, uint32_t *seq_id)
-{
-    ESP_LOGI(TAG, "=== SUITE 1: REPLAY DA DANG (20 hop le + 100 Replay) ===");
-    /* Gui truoc 5 goi hop le dau tien de nap lich su 5 goi */
-    for (int k = 0; k < 5; k++) {
-        send_one_valid("S1_REPLAY", session_id, seq_id, TEST_SIZES[k % TEST_SIZE_COUNT]);
-    }
+    /* Cho goi echo khop (mode, seq_id) trong toi da ECHO_TIMEOUT_MS */
+    bool echo_ok = false;
+    int64_t deadline_us = t_start + ((int64_t)ECHO_TIMEOUT_MS * 1000LL);
+    echo_rx_t rx = {0};
 
-    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t old_sess_buf[PROTO_MAX_FRAME_LEN];
-    size_t old_sess_len = 0;
-    uint32_t old_sess_id = (session_id > 1) ? (session_id - 1) : 0;
-
-    for (uint32_t i = 0; i < 100; i++) {
-        /* Xen ke them 15 goi hop le trong qua trinh ban 100 ca Replay */
-        if (i > 0 && (i % 7 == 0) && (i / 7 <= 15)) {
-            send_one_valid("S1_REPLAY", session_id, seq_id, TEST_SIZES[i % TEST_SIZE_COUNT]);
+    while (true) {
+        int64_t remain_us = deadline_us - esp_timer_get_time();
+        if (remain_us <= 0) {
+            break;
         }
-
-        if (i % 3 == 0) {
-            /* Kieu 1A: Phat lai goi hop le gan nhat */
-            size_t latest = (s_hist_count - 1) % REPLAY_HIST_SIZE;
-            send_and_log_csv("S1_REPLAY", "REPLAY_LAST_SEQ", "REPLAY_DETECTED",
-                             s_hist[latest].buf, s_hist[latest].len, 0);
-        } else if (i % 3 == 1) {
-            /* Kieu 1B: Phat lai goi cu hon trong lich su (cach 2..5 goi) */
-            size_t older = (s_hist_count - 1 - (1 + (i % 4))) % REPLAY_HIST_SIZE;
-            send_and_log_csv("S1_REPLAY", "REPLAY_OLDER_SEQ", "REPLAY_DETECTED",
-                             s_hist[older].buf, s_hist[older].len, 0);
-        } else {
-            /* Kieu 1C: Phat lai goi hop le duoc ma hoa bang SessionID cu (sess - 1) */
-            uint8_t tlen = TEST_SIZES[i % TEST_SIZE_COUNT];
-            uint8_t plen = payload_build_demo(i + 1, tlen, plain);
-            int64_t t0 = esp_timer_get_time();
-            proto_encrypt_and_pack(AES_KEY, old_sess_id, i + 1, plain, plen,
-                                   old_sess_buf, sizeof(old_sess_buf), &old_sess_len);
-            int64_t enc_us = esp_timer_get_time() - t0;
-            send_and_log_csv("S1_REPLAY", "REPLAY_OLD_SESSION", "REPLAY_DETECTED",
-                             old_sess_buf, old_sess_len, enc_us);
+        TickType_t wait_ticks = pdMS_TO_TICKS((uint32_t)((remain_us + 999) / 1000));
+        if (wait_ticks == 0) {
+            wait_ticks = 1;
         }
-    }
-    /* Gui them goi hop le de du 20 goi hop le trong Suite 1 */
-    send_one_valid("S1_REPLAY", session_id, seq_id, 64);
-}
-
-/*
- * [SUITE 2] LOI DUONG TRUYEN / CRC DA DANG (20 hop le xen ke + 100 ca CRC loi = 120 goi):
- *   - 25 ca: Dao 1 bit trong Ciphertext
- *   - 25 ca: Nhieu chum 3 byte lien tiep trong Ciphertext
- *   - 25 ca: Nhieu 1 bit ngay trong GCM Tag
- *   - 25 ca: Nhieu 1 bit ngay trong Header hoac 2 byte CRC-16
- */
-static void run_suite_crc(uint32_t session_id, uint32_t *seq_id)
-{
-    ESP_LOGI(TAG, "=== SUITE 2: CRC ERROR DA DANG (20 hop le + 100 loi CRC) ===");
-    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t tx_buf[PROTO_MAX_FRAME_LEN];
-
-    for (uint32_t i = 0; i < 100; i++) {
-        if (i % 5 == 0) {
-            send_one_valid("S2_CRC", session_id, seq_id, TEST_SIZES[(i / 5) % TEST_SIZE_COUNT]);
-        }
-
-        uint8_t tlen = TEST_SIZES[i % TEST_SIZE_COUNT];
-        uint8_t plen = payload_build_demo(*seq_id, tlen, plain);
-        size_t flen = 0;
-
-        int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, *seq_id, plain, plen, tx_buf, sizeof(tx_buf), &flen);
-        int64_t enc_us = esp_timer_get_time() - t0;
-
-        const char *ctype = "CRC_1BIT_CIPHER";
-        if (i % 4 == 0) {
-            tx_buf[PROTO_HEADER_LEN + (i % plen)] ^= 0x01;
-            ctype = "CRC_1BIT_CIPHER";
-        } else if (i % 4 == 1) {
-            size_t pos = PROTO_HEADER_LEN + (i % (plen - 3));
-            tx_buf[pos] ^= 0xAA;
-            tx_buf[pos + 1] ^= 0x55;
-            tx_buf[pos + 2] ^= 0xFF;
-            ctype = "CRC_BURST_3BYTE";
-        } else if (i % 4 == 2) {
-            size_t tag_pos = PROTO_HEADER_LEN + plen + (i % PROTO_TAG_LEN);
-            tx_buf[tag_pos] ^= 0x04;
-            ctype = "CRC_1BIT_TAG";
-        } else {
-            tx_buf[flen - 1] ^= 0x80; /* Dao bit ngay trong CRC-16 */
-            ctype = "CRC_CORRUPT_CHECKSUM";
-        }
-
-        send_and_log_csv("S2_CRC", ctype, "CRC_ERROR", tx_buf, flen, enc_us);
-        (*seq_id)++;
-    }
-}
-
-/*
- * [SUITE 3] GIA MAO / SUA GOI GIU CRC DUNG & SAI KHOA (20 hop le + 100 ca AUTH_FAILED = 120 goi):
- *   - 25 ca: Sua Ciphertext + tinh lai CRC dung
- *   - 25 ca: Sua Header AAD (SeqID + 500) + tinh lai CRC dung
- *   - 25 ca: Sua 1 bit trong GCM Tag + tinh lai CRC dung
- *   - 25 ca: Ma hoa bang khoa AES sai 1 bit (vi tri bit sai thay doi theo i)
- */
-static void run_suite_auth(uint32_t session_id, uint32_t *seq_id)
-{
-    ESP_LOGI(TAG, "=== SUITE 3: AUTH / AEAD DA DANG (20 hop le + 100 ca AUTH_FAILED) ===");
-    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t tx_buf[PROTO_MAX_FRAME_LEN];
-    uint8_t wrong_key[PROTO_AES_KEY_LEN];
-
-    for (uint32_t i = 0; i < 100; i++) {
-        if (i % 5 == 0) {
-            send_one_valid("S3_AUTH", session_id, seq_id, TEST_SIZES[(i / 5) % TEST_SIZE_COUNT]);
-        }
-
-        uint8_t tlen = TEST_SIZES[i % TEST_SIZE_COUNT];
-        uint8_t plen = payload_build_demo(*seq_id, tlen, plain);
-        size_t flen = 0;
-        int64_t enc_us = 0;
-        const char *ctype = "AUTH_TAMPER_CIPHER";
-
-        if (i % 4 == 3) {
-            /* 25 ca: Sai khoa AES (dao 1 bit tai vi tri khac nhau trong 16 byte khoa) */
-            memcpy(wrong_key, AES_KEY, PROTO_AES_KEY_LEN);
-            wrong_key[i % PROTO_AES_KEY_LEN] ^= (uint8_t)(1U << (i % 8));
-            int64_t t0 = esp_timer_get_time();
-            proto_encrypt_and_pack(wrong_key, session_id, *seq_id, plain, plen, tx_buf, sizeof(tx_buf), &flen);
-            enc_us = esp_timer_get_time() - t0;
-            ctype = "AUTH_WRONG_KEY";
-        } else {
-            int64_t t0 = esp_timer_get_time();
-            proto_encrypt_and_pack(AES_KEY, session_id, *seq_id, plain, plen, tx_buf, sizeof(tx_buf), &flen);
-            enc_us = esp_timer_get_time() - t0;
-
-            if (i % 4 == 0) {
-                tx_buf[PROTO_HEADER_LEN + (i % plen)] ^= 0xFF;
-                ctype = "AUTH_TAMPER_CIPHER";
-            } else if (i % 4 == 1) {
-                write_u32_le(&tx_buf[6], (*seq_id) + 500);
-                ctype = "AUTH_TAMPER_AAD_SEQ";
-            } else {
-                size_t tag_pos = PROTO_HEADER_LEN + plen + (i % PROTO_TAG_LEN);
-                tx_buf[tag_pos] ^= 0x01;
-                ctype = "AUTH_TAMPER_TAG";
+        if (xQueueReceive(g_echo_queue, &rx, wait_ticks) == pdTRUE) {
+            if (rx.mode == mode && rx.seq_id == seq_id) {
+                echo_ok = true;
+                break;
             }
-            /* Tinh lai CRC-16 moi khop hoan toan de lua Lop 1! */
-            update_valid_crc(tx_buf, flen);
-        }
-
-        send_and_log_csv("S3_AUTH", ctype, "AUTH_FAILED", tx_buf, flen, enc_us);
-        (*seq_id)++;
-    }
-}
-
-/*
- * [SUITE 4] KHUNG SAI DINH DANG / INVALID FRAME (20 hop le + 80 ca loi khung = 100 goi):
- *   - 20 ca: Sai SOF (0xFF 0x55 thay vi 0xAA 0x55) -> BAD_SOF
- *   - 20 ca: Payload Len ngoai nguong 16..128 (len=8 hoac len=200) -> BAD_LENGTH
- *   - 20 ca: Khung bi cat cut thieu 6 byte cuoi -> BAD_LENGTH
- *   - 20 ca: Khung bi thua 4 byte rac o cuoi -> BAD_LENGTH
- */
-static void run_suite_invalid_frame(uint32_t session_id, uint32_t *seq_id)
-{
-    ESP_LOGI(TAG, "=== SUITE 4: INVALID FRAME DA DANG (20 hop le + 80 loi khung) ===");
-    uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
-    uint8_t tx_buf[MAX_PACKET_LEN];
-
-    for (uint32_t i = 0; i < 80; i++) {
-        if (i % 4 == 0) {
-            send_one_valid("S4_FRAME", session_id, seq_id, TEST_SIZES[(i / 4) % TEST_SIZE_COUNT]);
-        }
-
-        uint8_t tlen = TEST_SIZES[i % TEST_SIZE_COUNT];
-        uint8_t plen = payload_build_demo(*seq_id, tlen, plain);
-        size_t flen = 0;
-
-        int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, *seq_id, plain, plen, tx_buf, sizeof(tx_buf), &flen);
-        int64_t enc_us = esp_timer_get_time() - t0;
-
-        const char *ctype = "FRAME_BAD_SOF";
-        const char *exp = "BAD_SOF";
-        size_t send_len = flen;
-
-        if (i % 4 == 0) {
-            tx_buf[0] = 0xFF; /* Sai SOF */
-            ctype = "FRAME_BAD_SOF";
-            exp = "BAD_SOF";
-        } else if (i % 4 == 1) {
-            tx_buf[10] = (i % 8 == 1) ? 8 : 200; /* Payload Len < 16 hoac > 128 */
-            ctype = "FRAME_LEN_OUT_OF_RANGE";
-            exp = "BAD_LENGTH";
-        } else if (i % 4 == 2) {
-            send_len = flen - 6; /* Cat cut khung thieu 6 byte */
-            ctype = "FRAME_TRUNCATED";
-            exp = "BAD_LENGTH";
         } else {
-            tx_buf[flen] = 0xDE;
-            tx_buf[flen + 1] = 0xAD;
-            tx_buf[flen + 2] = 0xBE;
-            tx_buf[flen + 3] = 0xEF;
-            send_len = flen + 4; /* Thua 4 byte rac */
-            ctype = "FRAME_OVERSIZED";
-            exp = "BAD_LENGTH";
+            break;
         }
+    }
 
-        send_and_log_csv("S4_FRAME", ctype, exp, tx_buf, send_len, enc_us);
-        (*seq_id)++;
+    *out_echo_ok = echo_ok;
+    if (echo_ok) {
+        *out_echo   = rx;
+        *out_rtt_us = rx.rx_ts_us - t_start;
+    } else {
+        memset(out_echo, 0, sizeof(*out_echo));
+        *out_rtt_us = 0;
     }
 }
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== GROUND STATION (ESP32-S3) - GIAI DOAN 4 (CHI TIET TUNG FRAME CSV) ===");
+    ESP_LOGI(TAG, "=== GROUND STATION (ESP32-S3) - GIAI DOAN 5 (DO HIEU NANG & OVERHEAD) ===");
     init_wifi_and_espnow();
+
     uint32_t session_id = load_and_increment_session_id();
-    ESP_LOGI(TAG, "SessionID (NVS) = %lu | Channel = %d | Cho 3 giay truoc khi bat dau...",
-             (unsigned long)session_id, WIFI_CHANNEL);
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    uint32_t secure_seq = 0;
+    uint32_t raw_seq    = 0;
+    uint32_t pkt_idx    = 0;
 
-    /* In dong tieu de CSV phia gui */
-    printf("CSV_TX_HEADER,pkt_idx,suite,case_type,expected_uav,sof_hex,session_id,seq_id,payload_len,frame_len,cipher4_hex,tag4_hex,crc16_hex,enc_us,tx_cb_ok\n");
+    ESP_LOGI(TAG, "Channel=%d | SessionID=%lu | 16 nhom x %d goi = %d goi",
+             WIFI_CHANNEL, (unsigned long)session_id,
+             PKTS_PER_GROUP, (int)(BENCH_GROUP_COUNT * PKTS_PER_GROUP));
 
-    uint32_t seq_id = 1;
-    run_suite_replay(session_id, &seq_id);
-    vTaskDelay(pdMS_TO_TICKS(SUITE_PAUSE_MS));
+    /* Cho 2.5 giay de UAV khoi dong xong va may tinh bat dau ghi log */
+    vTaskDelay(pdMS_TO_TICKS(2500));
 
-    run_suite_crc(session_id, &seq_id);
-    vTaskDelay(pdMS_TO_TICKS(SUITE_PAUSE_MS));
-
-    run_suite_auth(session_id, &seq_id);
-    vTaskDelay(pdMS_TO_TICKS(SUITE_PAUSE_MS));
-
-    run_suite_invalid_frame(session_id, &seq_id);
-
-    ESP_LOGI(TAG, "=== HOAN THANH TOAN BO 460 GOI KIEM THU CHI TIET (SessionID=%lu) ===",
-             (unsigned long)session_id);
-
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
+    /* Gui 3 goi warm-up (khong ghi CSV) de UAV luu SessionID moi vao NVS va on dinh Wi-Fi PHY */
+    ESP_LOGI(TAG, "Gui %d goi warm-up de dong bo phien NVS va on dinh song...", WARMUP_PKTS);
+    for (int w = 0; w < WARMUP_PKTS; w++) {
+        bool tx_ok = false, echo_ok = false;
+        size_t flen = 0;
+        int64_t enc_us = 0, rtt_us = 0;
+        echo_rx_t echo = {0};
+        secure_seq++;
+        run_single_packet(session_id, BENCH_MODE_SECURE, secure_seq, 16,
+                          &tx_ok, &echo_ok, &flen, &enc_us, &echo, &rtt_us);
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    printf("CSV_BENCH_HEADER,pkt_idx,group_id,mode,target_hz,payload_len,frame_len,overhead_bytes,overhead_pct,seq_id,tx_ok,echo_ok,enc_us,uav_proc_us,rtt_us,uav_rssi_dbm,gs_rssi_dbm\n");
+    printf("CSV_GROUP_HEADER,group_id,mode,target_hz,actual_hz,payload_len,frame_len,overhead_bytes,sent_pkts,tx_ok_pkts,echo_ok_pkts,echo_loss_pct\n");
+
+    for (size_t g = 0; g < BENCH_GROUP_COUNT; g++) {
+        const bench_group_t *grp = &BENCH_GROUPS[g];
+        const char *mode_str = (grp->mode == BENCH_MODE_RAW) ? "RAW_BASELINE" : "UAV2_SECURE";
+        uint32_t period_ms   = 1000U / grp->rate_hz;
+        uint32_t overhead_b  = (grp->mode == BENCH_MODE_RAW) ? 0U : PROTO_OVERHEAD_LEN;
+        size_t   expected_fl = grp->payload_len + overhead_b;
+        double   overhead_pc = (100.0 * (double)overhead_b) / (double)expected_fl;
+
+        uint32_t tx_ok_cnt   = 0;
+        uint32_t echo_ok_cnt = 0;
+
+        TickType_t last_wake = xTaskGetTickCount();
+        int64_t grp_start_us = esp_timer_get_time();
+        int64_t grp_last_tx_us = grp_start_us;
+
+        for (int i = 0; i < PKTS_PER_GROUP; i++) {
+            if (i > 0) {
+                vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(period_ms));
+            }
+            grp_last_tx_us = esp_timer_get_time();
+
+            uint32_t seq_id = (grp->mode == BENCH_MODE_RAW) ? (++raw_seq) : (++secure_seq);
+            pkt_idx++;
+
+            bool tx_ok = false, echo_ok = false;
+            size_t flen = 0;
+            int64_t enc_us = 0, rtt_us = 0;
+            echo_rx_t echo = {0};
+
+            run_single_packet(session_id, grp->mode, seq_id, grp->payload_len,
+                              &tx_ok, &echo_ok, &flen, &enc_us, &echo, &rtt_us);
+
+            if (tx_ok) {
+                tx_ok_cnt++;
+            }
+            if (echo_ok) {
+                echo_ok_cnt++;
+            }
+
+            printf("CSV_BENCH,%lu,%u,%s,%u,%u,%u,%lu,%.2f,%lu,%d,%d,%lld,%lu,%lld,%d,%d\n",
+                   (unsigned long)pkt_idx,
+                   (unsigned int)(g + 1),
+                   mode_str,
+                   (unsigned int)grp->rate_hz,
+                   (unsigned int)grp->payload_len,
+                   (unsigned int)flen,
+                   (unsigned long)overhead_b,
+                   overhead_pc,
+                   (unsigned long)seq_id,
+                   tx_ok ? 1 : 0,
+                   echo_ok ? 1 : 0,
+                   (long long)enc_us,
+                   (unsigned long)echo.uav_proc_us,
+                   (long long)rtt_us,
+                   (int)echo.uav_rssi_dbm,
+                   (int)echo.gs_rssi_dbm);
+        }
+
+        double elapsed_s = (double)(grp_last_tx_us - grp_start_us) / 1000000.0;
+        double actual_hz = (elapsed_s > 0.0) ? ((double)(PKTS_PER_GROUP - 1) / elapsed_s) : 0.0;
+        double loss_pct  = 100.0 * (double)(PKTS_PER_GROUP - echo_ok_cnt) / (double)PKTS_PER_GROUP;
+
+        printf("CSV_GROUP,%u,%s,%u,%.2f,%u,%u,%lu,%d,%lu,%lu,%.2f\n",
+               (unsigned int)(g + 1),
+               mode_str,
+               (unsigned int)grp->rate_hz,
+               actual_hz,
+               (unsigned int)grp->payload_len,
+               (unsigned int)expected_fl,
+               (unsigned long)overhead_b,
+               PKTS_PER_GROUP,
+               (unsigned long)tx_ok_cnt,
+               (unsigned long)echo_ok_cnt,
+               loss_pct);
+
+        vTaskDelay(pdMS_TO_TICKS(GROUP_PAUSE_MS));
+    }
+
+    printf("=== STAGE5_BENCH_DONE (TOTAL=%lu) ===\n", (unsigned long)pkt_idx);
+    ESP_LOGI(TAG, "HOAN TAT GIAI DOAN 5 (%lu goi). Nhan nut Reset neu muon do lai.", (unsigned long)pkt_idx);
 }
