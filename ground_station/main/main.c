@@ -24,11 +24,6 @@ static const char *TAG = "GS_UAV2_TEST";
 static const uint8_t UAV_MAC[MAC_ADDR_LEN] = UAV_MAC_ADDR;
 static const uint8_t AES_KEY[PROTO_AES_KEY_LEN] = PROTO_AES_PSK_INIT;
 
-/* Goi phan hoi 12 byte tu UAV -> GS de do RTT va nhan ket qua kiem tra */
-#define ECHO_MAGIC_0      0xBB
-#define ECHO_MAGIC_1      0x66
-#define ECHO_LEN          12
-
 #define CMD_RATE_HZ       10     /* 10 Hz >= 5 Hz (gap doi muc toi thieu de bai) */
 #define CMD_PERIOD_MS     100    /* 1000 ms / 10 Hz = 100 ms */
 #define ATTACK_GAP_MS     40
@@ -52,43 +47,11 @@ static uint32_t          g_pkt_idx     = 0;
 static uint8_t g_last_valid_frame[PROTO_MAX_FRAME_LEN];
 static size_t  g_last_valid_len = 0;
 
-static uint16_t read_u16_le(const uint8_t *b)
-{
-    return (uint16_t)b[0] | ((uint16_t)b[1] << 8);
-}
-
-static uint32_t read_u32_le(const uint8_t *b)
-{
-    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-}
-
-static void write_u32_le(uint8_t *b, uint32_t v)
-{
-    b[0] = (uint8_t)(v & 0xFF);
-    b[1] = (uint8_t)((v >> 8) & 0xFF);
-    b[2] = (uint8_t)((v >> 16) & 0xFF);
-    b[3] = (uint8_t)((v >> 24) & 0xFF);
-}
-
 static void recalculate_crc16(uint8_t *buf, size_t frame_len)
 {
     size_t crc_off = frame_len - PROTO_CRC_LEN;
     uint16_t crc = proto_crc16_ccitt(buf, crc_off);
-    buf[crc_off]     = (uint8_t)(crc & 0xFF);
-    buf[crc_off + 1] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-static const char *err_code_str(uint8_t code)
-{
-    switch ((proto_err_t)code) {
-        case PROTO_OK:             return "OK";
-        case PROTO_ERR_BAD_SOF:    return "BAD_SOF";
-        case PROTO_ERR_BAD_LENGTH: return "BAD_LENGTH";
-        case PROTO_ERR_BAD_CRC:    return "CRC_ERROR";
-        case PROTO_ERR_REPLAY:     return "REPLAY";
-        case PROTO_ERR_AUTH_FAIL:  return "AUTH_FAILED";
-        default:                   return "INVALID";
-    }
+    proto_write_u16_le(&buf[crc_off], crc);
 }
 
 /* [CALLBACK 1] Bao gui xong goi ESP-NOW */
@@ -106,20 +69,20 @@ static void on_data_recv(const esp_now_recv_info_t *info, const uint8_t *data, i
 {
     int64_t now_us = esp_timer_get_time();
 
-    if (g_echo_queue == NULL || info == NULL || data == NULL || data_len != ECHO_LEN) {
+    if (g_echo_queue == NULL || info == NULL || data == NULL || data_len != LINK_ECHO_LEN) {
         return;
     }
     if (memcmp(info->src_addr, UAV_MAC, MAC_ADDR_LEN) != 0) {
         return;
     }
-    if (data[0] != ECHO_MAGIC_0 || data[1] != ECHO_MAGIC_1) {
+    if (data[0] != LINK_ECHO_MAGIC_0 || data[1] != LINK_ECHO_MAGIC_1) {
         return;
     }
 
     echo_rx_t echo = {
         .rx_ts_us    = now_us,
-        .seq_id      = read_u32_le(&data[2]),
-        .uav_proc_us = read_u32_le(&data[6]),
+        .seq_id      = proto_read_u32_le(&data[2]),
+        .uav_proc_us = proto_read_u32_le(&data[6]),
         .uav_status  = data[10],
     };
     xQueueSend(g_echo_queue, &echo, 0);
@@ -193,11 +156,11 @@ static void send_and_record(const char *test_name,
                             proto_err_t expected_err,
                             bool log_csv)
 {
-    uint32_t wire_sess = read_u32_le(&buf[2]);
-    uint32_t wire_seq  = read_u32_le(&buf[6]);
+    uint32_t wire_sess = proto_read_u32_le(&buf[2]);
+    uint32_t wire_seq  = proto_read_u32_le(&buf[6]);
     uint8_t  wire_plen = buf[10];
     size_t   tag_off   = PROTO_HEADER_LEN + wire_plen;
-    uint16_t wire_crc  = read_u16_le(&buf[len - 2]);
+    uint16_t wire_crc  = proto_read_u16_le(&buf[len - 2]);
 
     xQueueReset(g_echo_queue);
     xSemaphoreTake(g_tx_done_sem, 0);
@@ -214,8 +177,8 @@ static void send_and_record(const char *test_name,
     }
 
     g_pkt_idx++;
-    const char *exp_str = err_code_str((uint8_t)expected_err);
-    const char *uav_str = echo_ok ? err_code_str(rx.uav_status) : "LOST";
+    const char *exp_str = proto_err_to_str(expected_err);
+    const char *uav_str = echo_ok ? proto_err_to_str((proto_err_t)rx.uav_status) : "LOST";
     int pass_flag       = (echo_ok && rx.uav_status == (uint8_t)expected_err) ? 1 : 0;
     double rtt_ms       = echo_ok ? ((double)(rx.rx_ts_us - t_start_us) / 1000.0) : 0.0;
 
@@ -244,7 +207,7 @@ static void send_and_record(const char *test_name,
 /* ========================================================================= */
 /* BAI TEST 1: TRUYEN LENH BINH THUONG (200 goi @ 10 Hz, 4 muc 16..128 B)    */
 /* ========================================================================= */
-static void run_test_1_valid(uint32_t session_id, uint32_t *io_seq)
+static void run_test_1_valid(proto_crypto_ctx_t *crypto_ctx, uint32_t session_id, uint32_t *io_seq)
 {
     uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
     uint8_t frame[PROTO_MAX_FRAME_LEN];
@@ -262,7 +225,7 @@ static void run_test_1_valid(uint32_t session_id, uint32_t *io_seq)
             payload_build_demo(*io_seq, plen, plain);
 
             int64_t t0 = esp_timer_get_time();
-            proto_encrypt_and_pack(AES_KEY, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
+            proto_encrypt_and_pack(crypto_ctx, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
             int64_t t1 = esp_timer_get_time();
 
             /* Luu lai goi hop le cuoi cung de dung cho Bai test 2 (Replay) */
@@ -279,7 +242,7 @@ static void run_test_1_valid(uint32_t session_id, uint32_t *io_seq)
 /* ========================================================================= */
 /* BAI TEST 2: CHONG PHAT LAI - REPLAY (100 goi: 50 cung phien + 50 phien cu)*/
 /* ========================================================================= */
-static void run_test_2_replay(uint32_t session_id)
+static void run_test_2_replay(proto_crypto_ctx_t *crypto_ctx, uint32_t session_id)
 {
     uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
     uint8_t frame[PROTO_MAX_FRAME_LEN];
@@ -301,7 +264,7 @@ static void run_test_2_replay(uint32_t session_id)
         payload_build_demo(old_seq, plen, plain);
 
         int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, old_sess, old_seq, plain, plen, frame, sizeof(frame), &flen);
+        proto_encrypt_and_pack(crypto_ctx, old_sess, old_seq, plain, plen, frame, sizeof(frame), &flen);
         int64_t t1 = esp_timer_get_time();
 
         send_and_record("REPLAY", "REPLAY_OLD_SESS", frame, flen, t0, t1 - t0, PROTO_ERR_REPLAY, true);
@@ -314,7 +277,7 @@ static void run_test_2_replay(uint32_t session_id)
 /* ========================================================================= */
 /* BAI TEST 3: LOI DUONG TRUYEN - CRC-16 (100 goi tu dao 1 bit du lieu)      */
 /* ========================================================================= */
-static void run_test_3_crc(uint32_t session_id, uint32_t *io_seq)
+static void run_test_3_crc(proto_crypto_ctx_t *crypto_ctx, uint32_t session_id, uint32_t *io_seq)
 {
     uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
     uint8_t frame[PROTO_MAX_FRAME_LEN];
@@ -326,7 +289,7 @@ static void run_test_3_crc(uint32_t session_id, uint32_t *io_seq)
         payload_build_demo(*io_seq, plen, plain);
 
         int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
+        proto_encrypt_and_pack(crypto_ctx, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
         int64_t t1 = esp_timer_get_time();
 
         /* Tu dao 1 bit trong phan Ciphertext de mo phong nhieu tren song */
@@ -342,7 +305,7 @@ static void run_test_3_crc(uint32_t session_id, uint32_t *io_seq)
 /* ========================================================================= */
 /* BAI TEST 4: TAN CONG SUA GOI - AES-GCM & AAD (50 sua Cipher + 50 sua AAD) */
 /* ========================================================================= */
-static void run_test_4_tamper(uint32_t session_id, uint32_t *io_seq)
+static void run_test_4_tamper(proto_crypto_ctx_t *crypto_ctx, uint32_t session_id, uint32_t *io_seq)
 {
     uint8_t plain[PROTO_MAX_PAYLOAD_LEN];
     uint8_t frame[PROTO_MAX_FRAME_LEN];
@@ -355,7 +318,7 @@ static void run_test_4_tamper(uint32_t session_id, uint32_t *io_seq)
         payload_build_demo(*io_seq, plen, plain);
 
         int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
+        proto_encrypt_and_pack(crypto_ctx, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
         int64_t t1 = esp_timer_get_time();
 
         frame[PROTO_HEADER_LEN + (i % plen)] ^= 0x04;
@@ -372,10 +335,10 @@ static void run_test_4_tamper(uint32_t session_id, uint32_t *io_seq)
         payload_build_demo(*io_seq, plen, plain);
 
         int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
+        proto_encrypt_and_pack(crypto_ctx, session_id, *io_seq, plain, plen, frame, sizeof(frame), &flen);
         int64_t t1 = esp_timer_get_time();
 
-        write_u32_le(&frame[6], (*io_seq) + 100U);
+        proto_write_u32_le(&frame[6], (*io_seq) + 100U);
         recalculate_crc16(frame, flen);
 
         send_and_record("AUTH_TAMPER", "TAMPER_AAD", frame, flen, t0, t1 - t0, PROTO_ERR_AUTH_FAIL, true);
@@ -388,6 +351,9 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "=== GROUND STATION (ESP32-S3) - 4 BAI TEST KPI UAV-2 (500 GOI) ===");
     init_wifi_and_espnow();
+
+    proto_crypto_ctx_t crypto_ctx;
+    ESP_ERROR_CHECK(proto_crypto_init(&crypto_ctx, AES_KEY) == PROTO_OK ? ESP_OK : ESP_FAIL);
 
     uint32_t session_id = load_and_increment_session_id();
     uint32_t seq_id = 0;
@@ -402,7 +368,7 @@ void app_main(void)
         seq_id++;
         payload_build_demo(seq_id, 16, plain);
         int64_t t0 = esp_timer_get_time();
-        proto_encrypt_and_pack(AES_KEY, session_id, seq_id, plain, 16, frame, sizeof(frame), &flen);
+        proto_encrypt_and_pack(&crypto_ctx, session_id, seq_id, plain, 16, frame, sizeof(frame), &flen);
         send_and_record("WARMUP", "WARMUP", frame, flen, t0, 0, PROTO_OK, false);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -410,11 +376,12 @@ void app_main(void)
 
     printf("CSV_HEADER,pkt_idx,test_name,case_type,sof_hex,session_id,seq_id,payload_len,cipher_hex,tag_hex,crc16_hex,frame_len,overhead_b,enc_us,dec_us,rtt_ms,expected,uav_result,pass,echo_ok\n");
 
-    run_test_1_valid(session_id, &seq_id);
-    run_test_2_replay(session_id);
-    run_test_3_crc(session_id, &seq_id);
-    run_test_4_tamper(session_id, &seq_id);
+    run_test_1_valid(&crypto_ctx, session_id, &seq_id);
+    run_test_2_replay(&crypto_ctx, session_id);
+    run_test_3_crc(&crypto_ctx, session_id, &seq_id);
+    run_test_4_tamper(&crypto_ctx, session_id, &seq_id);
 
+    proto_crypto_deinit(&crypto_ctx);
     printf("=== UAV2_TEST_DONE (TOTAL=%lu) ===\n", (unsigned long)g_pkt_idx);
     ESP_LOGI(TAG, "HOAN TAT 4 BAI TEST (%lu goi).", (unsigned long)g_pkt_idx);
 }

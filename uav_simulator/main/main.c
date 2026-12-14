@@ -23,10 +23,6 @@ static const char *TAG = "UAV_UAV2_TEST";
 static const uint8_t GS_MAC[MAC_ADDR_LEN] = GS_MAC_ADDR;
 static const uint8_t AES_KEY[PROTO_AES_KEY_LEN] = PROTO_AES_PSK_INIT;
 
-#define ECHO_MAGIC_0 0xBB
-#define ECHO_MAGIC_1 0x66
-#define ECHO_LEN     12
-
 typedef struct {
     uint8_t src_mac[MAC_ADDR_LEN];
     uint8_t data[MAX_PACKET_LEN];
@@ -34,19 +30,6 @@ typedef struct {
 } rx_packet_t;
 
 static QueueHandle_t g_rx_queue = NULL;
-
-static uint32_t read_u32_le(const uint8_t *b)
-{
-    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-}
-
-static void write_u32_le(uint8_t *b, uint32_t v)
-{
-    b[0] = (uint8_t)(v & 0xFF);
-    b[1] = (uint8_t)((v >> 8) & 0xFF);
-    b[2] = (uint8_t)((v >> 16) & 0xFF);
-    b[3] = (uint8_t)((v >> 24) & 0xFF);
-}
 
 static void on_data_recv(const esp_now_recv_info_t *info, const uint8_t *data, int data_len)
 {
@@ -124,11 +107,11 @@ static void init_wifi_and_espnow(void)
 /* Gui goi phan hoi 12 byte bao thoi gian xu ly & ma ket qua ve Ground Station */
 static void send_echo(uint32_t seq_id, uint32_t proc_us, uint8_t status_code)
 {
-    uint8_t echo[ECHO_LEN] = {0};
-    echo[0]  = ECHO_MAGIC_0;
-    echo[1]  = ECHO_MAGIC_1;
-    write_u32_le(&echo[2], seq_id);
-    write_u32_le(&echo[6], proc_us);
+    uint8_t echo[LINK_ECHO_LEN] = {0};
+    echo[0]  = LINK_ECHO_MAGIC_0;
+    echo[1]  = LINK_ECHO_MAGIC_1;
+    proto_write_u32_le(&echo[2], seq_id);
+    proto_write_u32_le(&echo[6], proc_us);
     echo[10] = status_code;
     echo[11] = 0;
 
@@ -139,6 +122,9 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "=== UAV SIMULATOR (ESP32) - NHAN VA KIEM TRA 4 LOP BAO MAT ===");
     init_wifi_and_espnow();
+
+    proto_crypto_ctx_t crypto_ctx;
+    ESP_ERROR_CHECK(proto_crypto_init(&crypto_ctx, AES_KEY) == PROTO_OK ? ESP_OK : ESP_FAIL);
 
     proto_replay_state_t replay_state = {
         .last_session_id = load_last_session_id(),
@@ -166,7 +152,7 @@ void app_main(void)
         bool new_session = false;
 
         int64_t t0 = esp_timer_get_time();
-        proto_err_t err = proto_unpack_and_decrypt(AES_KEY,
+        proto_err_t err = proto_unpack_and_decrypt(&crypto_ctx,
                                                    pkt.data, pkt.len,
                                                    &replay_state,
                                                    &plain_frame,
@@ -176,7 +162,7 @@ void app_main(void)
 
         uint32_t echo_seq = (err == PROTO_OK)
                             ? plain_frame.seq_id
-                            : ((pkt.len >= 10) ? read_u32_le(&pkt.data[6]) : 0);
+                            : ((pkt.len >= 10) ? proto_read_u32_le(&pkt.data[6]) : 0);
 
         /* Gui phan hoi NGAY lap tuc de do RTT chinh xac */
         send_echo(echo_seq, proc_us, (uint8_t)err);

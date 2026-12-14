@@ -55,6 +55,34 @@ typedef struct {
     uint8_t  tag[PROTO_TAG_LEN];
 } proto_frame_t;
 
+/* Cac ham doc/ghi so nguyen Little-Endian dung chung cho ca giao thuc va firmware */
+static inline void proto_write_u16_le(uint8_t *buf, uint16_t val)
+{
+    buf[0] = (uint8_t)(val & 0xFF);
+    buf[1] = (uint8_t)((val >> 8) & 0xFF);
+}
+
+static inline uint16_t proto_read_u16_le(const uint8_t *buf)
+{
+    return (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
+}
+
+static inline void proto_write_u32_le(uint8_t *buf, uint32_t val)
+{
+    buf[0] = (uint8_t)(val & 0xFF);
+    buf[1] = (uint8_t)((val >> 8) & 0xFF);
+    buf[2] = (uint8_t)((val >> 16) & 0xFF);
+    buf[3] = (uint8_t)((val >> 24) & 0xFF);
+}
+
+static inline uint32_t proto_read_u32_le(const uint8_t *buf)
+{
+    return (uint32_t)buf[0] |
+           ((uint32_t)buf[1] << 8) |
+           ((uint32_t)buf[2] << 16) |
+           ((uint32_t)buf[3] << 24);
+}
+
 /*
  * [HAM 1] Tinh ma CRC-16/CCITT-FALSE (Poly 0x1021, Init 0xFFFF, XorOut 0x0000).
  */

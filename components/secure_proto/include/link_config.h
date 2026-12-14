@@ -12,6 +12,11 @@
 #define MAC_ADDR_LEN        6     /* Dia chi MAC gom 6 byte */
 #define MAX_PACKET_LEN      250   /* Gioi han toi da 1 goi ESP-NOW v1.0 */
 
+/* Goi phan hoi 12 byte tu UAV -> GS de do RTT va nhan ket qua kiem tra */
+#define LINK_ECHO_MAGIC_0   0xBB
+#define LINK_ECHO_MAGIC_1   0x66
+#define LINK_ECHO_LEN       12
+
 /* Ground Station: ESP32-S3-N16R8 (COM8) -> 68:EE:8F:4C:57:94 */
 #define GS_MAC_ADDR         { 0x68, 0xEE, 0x8F, 0x4C, 0x57, 0x94 }
 
