@@ -28,8 +28,8 @@
 #define PROTO_OVERHEAD_LEN      (PROTO_HEADER_LEN + PROTO_TAG_LEN + PROTO_CRC_LEN) /* = 29 byte */
 
 #define PROTO_MIN_PAYLOAD_LEN   16
-#define PROTO_MAX_PAYLOAD_LEN   128
-#define PROTO_MAX_FRAME_LEN     (PROTO_OVERHEAD_LEN + PROTO_MAX_PAYLOAD_LEN) /* = 157 byte */
+#define PROTO_MAX_PAYLOAD_LEN   221
+#define PROTO_MAX_FRAME_LEN     (PROTO_OVERHEAD_LEN + PROTO_MAX_PAYLOAD_LEN) /* = 250 byte (tran ESP-NOW v1.0) */
 
 /* Ma loai du lieu dat o byte dau tien ben trong Payload (de de mo rong cam bien) */
 #define PAYLOAD_TYPE_DEMO_CMD      0x01  /* Lenh mo phong hien tai */

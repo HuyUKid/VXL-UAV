@@ -5,11 +5,8 @@
 #include "proto_frame.h"
 
 static const char *DEMO_CMDS[] = {
-    "START",
-    "MOVE_FORWARD",
-    "MOVE_BACKWARD",
-    "GET_STATUS",
-    "STOP"
+    "LED_ON",
+    "LED_OFF"
 };
 
 /*
