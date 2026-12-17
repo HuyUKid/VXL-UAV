@@ -174,3 +174,17 @@ idf.py -p COM5 monitor
 4. **Bài 4 — Tấn công sửa gói (`AUTH_TAMPER`, 100 gói):** sửa `1 bit` bản mã (`50` gói) và sửa `SeqID` trong Header AAD (`50` gói) kèm tính lại CRC-16 hợp lệ → UAV chặn **`100/100` (`100%`)** tại Lớp 3 AES-128-GCM (trung bình `545,9 µs`).
 
 *(Mở tệp `docs/uav2_protocol_animation.html` trực tiếp bằng Chrome/Edge để xem mô phỏng trực quan khung 29 byte, luồng mã hóa AES-128-GCM/GMAC/AAD và hoạt ảnh đóng/mở gói 2 cột.)*
+
+---
+
+## 6. Báo cáo đo kiểm mở rộng (Biểu đồ 5–10)
+
+Xem đầy đủ nội dung bài test, số liệu thực nghiệm và nhận xét chi tiết cho **Biểu đồ 5–10** tại [docs/BAO_CAO_DO_KIEM_MO_RONG.md](docs/BAO_CAO_DO_KIEM_MO_RONG.md):
+
+- **Biểu đồ 5 (`bieu_do_5_khoang_cach.png`):** Đo RTT & tỉ lệ mất gói theo cự ly `5 m`, `10 m`, `20 m`, `60 m`, `100 m LOS`.
+- **Biểu đồ 6 (`bieu_do_6_thoi_gian_ngoai_vi.png`):** Thời gian thực thi từng ngoại vi (`NVS`, `WiFi/ESP-NOW`, `RMT LED`, `AES`, `Serial`, `TX CB`) & phân bố `RSSI` tại `20 m LOS`.
+- **Biểu đồ 7 (`bieu_do_7_gioi_han_kich_thuoc.png`):** Quét giới hạn kích thước payload `16–240 B` (ngưỡng chuẩn `221 B / 250 B frame` vs mất gói kênh truyền).
+- **Biểu đồ 8 (`bieu_do_8_tieu_thu_ram.png`):** Tiêu thụ RAM tĩnh (`DIRAM`/`DRAM`) và Heap động qua các giai đoạn trên GS & UAV.
+- **Biểu đồ 9 (`bieu_do_9_aes_hw_vs_sw.png`):** Đối chiếu `mbedTLS HW AES` vs `mbedTLS SW AES` (`16–221 B`, thời gian `init`, dung lượng Flash/RAM).
+- **Biểu đồ 10 (`bieu_do_10_so_sanh_4_che_do_asm.png`):** Test tổng hợp 4 chế độ (`SW_C`, `SW_ASM`, `HW_C`, `HW_ASM`) tại `60 m LOS` + microbenchmark CPU C thuần vs Xtensa Inline Assembly.
+
