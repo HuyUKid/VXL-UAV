@@ -9,7 +9,9 @@ Ground Station gửi lệnh cho UAV Simulator qua ESP-NOW. UAV trả echo để 
 
 ## Chuẩn bị
 
-Mở **ESP-IDF PowerShell 5.4.5** ở thư mục gốc. Đổi cổng COM và địa chỉ MAC peer nếu dùng cặp bo khác. Mỗi cặp firmware dùng chung khóa 16 byte trong `secure_proto/link_key.local.h`. Nếu chưa có file khóa, tạo một lần bằng lệnh sau:
+Cài **ESP-IDF 5.4.5** và mở **ESP-IDF PowerShell 5.4.5**. Nếu dùng terminal VS Code, kích hoạt ESP-IDF trong từng terminal rồi chạy `idf.py --version` để kiểm tra. Bắt đầu ở thư mục gốc dự án.
+
+Đổi cổng COM và địa chỉ MAC peer nếu dùng cặp bo khác. Mỗi cặp firmware dùng chung khóa 16 byte trong `secure_proto/link_key.local.h`. Nếu chưa có file khóa, tạo một lần bằng lệnh sau:
 
 ```powershell
 if (!(Test-Path -LiteralPath 'secure_proto/link_key.local.h')) {
@@ -21,26 +23,29 @@ Các lệnh bên dưới dành cho bản Week 8 có thư mục `secure_proto` v�
 
 ## Chạy truyền nhận giữa hai bo
 
-Trong terminal UAV, nạp firmware và chờ log `RX_READY`:
+Trong terminal UAV đã kích hoạt ESP-IDF, chạy lệnh sau từ thư mục gốc rồi chờ log `RX_READY`:
 
 ```powershell
-python "$env:IDF_PATH/tools/idf.py" -C uav_simulator -p COM7 flash monitor
+Set-Location uav_simulator
+idf.py -p COM7 flash monitor
 ```
 
-Trong terminal GS:
+Trong terminal GS đã kích hoạt ESP-IDF, chạy từ thư mục gốc:
 
 ```powershell
-python "$env:IDF_PATH/tools/idf.py" -C ground_station -p COM11 flash monitor
+Set-Location ground_station
+idf.py -p COM11 flash monitor
 ```
 
 GS in `SEQ #… | RTT = … us`. UAV in payload `11 22 33 44` và kết quả echo.
 
 ## Chạy bộ 4 bài kiểm thử
 
-Thoát hai monitor bằng **Ctrl+]** để nhả cổng COM. Nếu thiếu Matplotlib, cài bằng `python -m pip install matplotlib`.
+Thoát hai monitor bằng **Ctrl+]** để nhả cổng COM. Trong terminal đã kích hoạt ESP-IDF, quay về thư mục gốc dự án rồi chạy:
 
 ```powershell
-python ".\test ver_01\run_test.py" --gs-port COM11 --uav-port COM7
+$idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
+& $idfPython '.\test ver_01\run_test.py' --gs-port COM11 --uav-port COM7
 ```
 
-Ảnh được tạo khi chạy trong `doct/run_XX/`. Xem [cách chạy từng bài và đọc kết quả](test%20ver_01/README.md). Để quay lại chế độ truyền nhận thường, nạp lại firmware thường cho cả hai bo.
+Nếu thiếu Matplotlib, chạy `& $idfPython -m pip install matplotlib`. Ảnh được tạo khi chạy trong `doct/run_XX/`. Xem [cách chạy từng bài và đọc kết quả](test%20ver_01/README.md). Để quay lại chế độ truyền nhận thường, nạp lại firmware thường cho cả hai bo.
