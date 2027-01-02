@@ -1,6 +1,6 @@
 # 📡 UAV Secure Link — Truyền lệnh UAV qua ESP-NOW
 
-> **UAV-02** là đồ án truyền lệnh giữa **Ground Station (ESP32-S3)** và **UAV Simulator (ESP32)**. Hai bo giao tiếp qua ESP-NOW, dùng AES-128-GCM ở tầng ứng dụng cho khung lệnh. Bo mô phỏng gửi phản hồi để trạm mặt đất đo độ trễ khứ hồi (RTT).
+> **UAV-02** là bài tập lớn về truyền lệnh giữa **Ground Station (ESP32-S3)** và **UAV Simulator (ESP32)**. Hai bo giao tiếp qua ESP-NOW, dùng AES-128-GCM ở tầng ứng dụng cho khung lệnh. Bo mô phỏng gửi phản hồi để trạm mặt đất đo độ trễ khứ hồi (RTT).
 
 Repo chứa firmware cho hai bo, thành phần giao thức dùng chung và hai bộ kiểm thử, đo đạc. **UAV Simulator** là bo nhận trên bàn thử, dùng để kiểm tra đường truyền và xử lý gói tin. [Báo cáo UAV-02](https://docs.google.com/document/d/19awJ8jSkJFBb2iOr9Ij_dip3ZQZdsDM7zHOqCdTgjJA/edit?tab=t.k511w28uexhj#heading=h.ezgkgupv4u0m)
 
@@ -84,6 +84,19 @@ Khi truyền nhận thành công, UAV in tải thử nghiệm và Ground Station
 | --- | --- | --- |
 | **ver_01** | Cần kiểm tra truyền nhận bình thường và hành vi từ chối khung không hợp lệ | [Bộ bốn bài kiểm thử](test/test%20ver_01/README.md) |
 | **ver_02** | Cần đo theo khoảng cách, quét kích thước tải hoặc theo dõi heap nội | [Bộ ba bài đo mở rộng](test/test%20ver_02/README.md) |
+
+### Chạy cả bốn bài ver_01
+
+Đóng Serial Monitor trên cả hai bo. Từ gốc repo trong ESP-IDF PowerShell, chạy:
+
+~~~powershell
+$idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
+& $idfPython '.\test\test ver_01\run_test.py' --gs-port COM11 --uav-port COM7
+~~~
+
+Bỏ tùy chọn `--case` để runner chạy lần lượt cả bốn bài. Sau lượt chạy, xem trạng thái từng bài trong `test/test ver_01/build/results/run_XX/suite_summary.json`.
+
+### Chạy bài đo ver_02
 
 Ví dụ chạy bài đo tại **5 m** từ gốc repo trong ESP-IDF PowerShell, sau khi đóng hai monitor.
 
