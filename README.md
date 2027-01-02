@@ -1,8 +1,8 @@
-# 📡 UAV Secure Link — Truyền lệnh UAV qua ESP-NOW
+# 📡 UAV Secure Link — Giao thức truyền lệnh mã hóa AES qua ESP-NOW
 
-> **UAV-02** là bài tập lớn về truyền lệnh giữa **Ground Station (ESP32-S3)** và **UAV Simulator (ESP32)**. Hai bo giao tiếp qua ESP-NOW, dùng AES-128-GCM ở tầng ứng dụng cho khung lệnh. Bo mô phỏng gửi phản hồi để trạm mặt đất đo độ trễ khứ hồi (RTT).
+> **UAV-2** là bài tập lớn môn **Vi xử lý** về giao thức truyền lệnh mã hóa AES giữa hai vi điều khiển. Nhóm triển khai phương án RF bằng **ESP-NOW** giữa **Ground Station (ESP32-S3)** và **UAV Simulator (ESP32)**. Khung lệnh dùng **AES-128-GCM** và **CRC-16**. Bo mô phỏng trả echo để trạm mặt đất đo độ trễ khứ hồi (RTT).
 
-Repo chứa firmware cho hai bo, thành phần giao thức dùng chung và hai bộ kiểm thử, đo đạc. **UAV Simulator** là bo nhận trên bàn thử, dùng để kiểm tra đường truyền và xử lý gói tin. [Báo cáo UAV-02](https://docs.google.com/document/d/19awJ8jSkJFBb2iOr9Ij_dip3ZQZdsDM7zHOqCdTgjJA/edit?tab=t.k511w28uexhj#heading=h.ezgkgupv4u0m)
+Repo chứa firmware cho hai bo, thành phần giao thức dùng chung và hai bộ kiểm thử, đo đạc. **UAV Simulator** là bo nhận trên bàn thử, dùng để kiểm tra đường truyền và xử lý gói tin. [Đề bài môn Vi xử lý, mục UAV-2](https://docs.google.com/document/d/1IAzLv03VukGBquifWKl1TQUHbS4sqHrM3UVJ3x4bBYg/edit?tab=t.0) · [Báo cáo đo đạc](https://docs.google.com/document/d/19awJ8jSkJFBb2iOr9Ij_dip3ZQZdsDM7zHOqCdTgjJA/edit?tab=t.k511w28uexhj#heading=h.ezgkgupv4u0m)
 
 ---
 
@@ -27,7 +27,9 @@ Ground Station (ESP32-S3)                     UAV Simulator (ESP32)
 | **Ground Station** | Quản lý phiên gửi, tạo số thứ tự, gửi lệnh và ghép phản hồi với gói đã phát để tính RTT. |
 | **UAV Simulator** | Nhận khung, kiểm tra định dạng và xác thực nội dung lệnh, rồi phản hồi khi xử lý thành công. |
 | **`secure_proto`** | Định nghĩa khung và dùng mbedTLS cho mã hóa, xác thực và giải mã ở hai đầu. |
-| **Máy tính thu log** | Nạp firmware qua USB, đọc serial và chạy script cho từng bộ đo. |
+| **Máy tính thu log** | Dùng cổng COM của từng bo để nạp firmware và đọc log serial. |
+
+Đề bài cho phép dùng UART hoặc RF giữa hai vi điều khiển. Trong bản triển khai này, lệnh và echo giữa hai bo đi qua ESP-NOW. USB/serial nối từng bo với máy tính để nạp firmware và thu log.
 
 Firmware demo trên `main` gửi tải thử nghiệm **4 byte**. Các bộ đo dùng firmware và kịch bản riêng. Báo cáo trình bày cấu hình đo mở rộng, gồm phép so sánh triển khai AES và đo theo cự ly. RTT là thời gian **khứ hồi** và chỉ thống kê trên các gói có echo.
 
