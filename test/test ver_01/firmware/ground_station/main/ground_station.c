@@ -16,7 +16,7 @@
 #include "gs_session.h"
 #include <string.h>
 #include "proto_crypto.h"
-#include "../../../../secure_proto/link_key.local.h"
+#include "../../../../../secure_proto/link_key.local.h"
 
 #define WIFI_CHANNEL 1
 

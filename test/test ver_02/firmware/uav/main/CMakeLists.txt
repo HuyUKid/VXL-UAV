@@ -1,4 +1,4 @@
-set(UAV_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../../uav_simulator/main")
+set(UAV_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../../../uav_simulator/main")
 idf_component_register(
     SRCS "uav_simulator.c" "${UAV_MAIN}/uav_link.c"
     INCLUDE_DIRS "${UAV_MAIN}"

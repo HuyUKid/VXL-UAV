@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
 TEST_DIR = Path(__file__).resolve().parent
-ROOT = TEST_DIR.parent
+ROOT = TEST_DIR.parent.parent
 DOCT = ROOT / "doct" / "test ver_01"
 RESULTS = TEST_DIR / "build" / "results"
 REFERENCE = TEST_DIR / "reference_data" / "git_2583721_benchmark.csv"

@@ -11,7 +11,7 @@
 #include "esp_wifi.h"
 #include "esp_now.h"
 #include "uav_link.h"
-#include "../../../../secure_proto/link_key.local.h"
+#include "../../../../../secure_proto/link_key.local.h"
 
 #define WIFI_CHANNEL 1
 

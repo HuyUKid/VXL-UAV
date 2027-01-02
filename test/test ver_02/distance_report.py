@@ -19,7 +19,7 @@ END = re.compile(r"GS: DIST_END session=(\d+) reason=(\w+)")
 UAV_VALID = re.compile(r"UAV: TIMING SESSION (\d+) SEQ #(\d+) \|.*?\| DEC (\d+) us")
 UAV_RSSI = re.compile(r"UAV: LINK SESSION (\d+) SEQ #(\d+) \| RSSI (-?\d+) dBm")
 SIZES = (16, 32, 64, 128)
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 DOCT = ROOT / "doct" / "test ver_02"
 RUN_NAME = re.compile(r"run_(\d+)")
 

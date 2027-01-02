@@ -1,4 +1,4 @@
-set(GS_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../../ground_station/main")
+set(GS_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../../../ground_station/main")
 idf_component_register(
     SRCS "ground_station.c" "gs_benchmark.c" "${GS_MAIN}/gs_link.c" "${GS_MAIN}/gs_session.c"
     INCLUDE_DIRS "${GS_MAIN}"

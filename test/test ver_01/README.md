@@ -12,10 +12,10 @@
 Từ thư mục gốc trong ESP-IDF PowerShell, đóng Serial Monitor rồi chạy dòng của bài cần kiểm tra. Bài 1 cần hai bo. Bài 2–4 chạy parser trên Ground Station.
 
 ```powershell
-python ".\test ver_01\run_test.py" --case 1 --gs-port COM11 --uav-port COM7
-python ".\test ver_01\run_test.py" --case 2 --gs-port COM11
-python ".\test ver_01\run_test.py" --case 3 --gs-port COM11
-python ".\test ver_01\run_test.py" --case 4 --gs-port COM11
+python ".\test\test ver_01\run_test.py" --case 1 --gs-port COM11 --uav-port COM7
+python ".\test\test ver_01\run_test.py" --case 2 --gs-port COM11
+python ".\test\test ver_01\run_test.py" --case 3 --gs-port COM11
+python ".\test\test ver_01\run_test.py" --case 4 --gs-port COM11
 ```
 
 Lệnh bỏ `--case` sẽ chạy cả bộ. Nếu cần reset bằng tay, thêm `--manual-reset`.
@@ -23,4 +23,4 @@ Lệnh bỏ `--case` sẽ chạy cả bộ. Nếu cần reset bằng tay, thêm 
 ## Kết quả
 
 - Ảnh từng bài nằm trong `doct/test ver_01/run_XX/`. Chạy cả bộ còn có `05_processing_layers.png` khi thu được số liệu thời gian xử lý.
-- Log, CSV và JSON nằm trong `test ver_01/build/results/run_XX/`. Xem `suite_summary.json` để biết trạng thái của mỗi bài.
+- Log, CSV và JSON nằm trong `test/test ver_01/build/results/run_XX/`. Xem `suite_summary.json` để biết trạng thái của mỗi bài.
