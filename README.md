@@ -9,7 +9,7 @@ Repo chứa firmware cho hai bo, thành phần giao thức dùng chung và hai b
 ## ✨ Điểm nổi bật
 
 - **Liên kết trực tiếp giữa hai bo.** Firmware đăng ký địa chỉ MAC của bo bên kia và dùng cùng kênh Wi-Fi cho ESP-NOW.
-- **Khung lệnh xác thực ở tầng ứng dụng.** Thành phần `secure_proto` dùng mbedTLS cho AES-128-GCM và CRC-16 để phát hiện lỗi khung.
+- **Khung lệnh xác thực ở tầng ứng dụng.** Thành phần `secure_proto` dùng AES-128-GCM qua mbedTLS để mã hóa và xác thực lệnh. CRC-16 giúp phát hiện lỗi khung.
 - **Đo trên phần cứng.** Ground Station đo RTT qua gói phản hồi. Bộ đo mở rộng thu thêm RSSI, tỉ lệ thiếu phản hồi, kích thước khung và heap nội.
 - **Tự động hóa thu dữ liệu.** Script Python điều phối lượt đo qua cổng serial và xuất log, bảng số liệu hoặc biểu đồ theo từng bài.
 
@@ -85,27 +85,43 @@ Khi truyền nhận thành công, UAV in tải thử nghiệm và Ground Station
 | **ver_01** | Cần kiểm tra truyền nhận bình thường và hành vi từ chối khung không hợp lệ | [Bộ bốn bài kiểm thử](test/test%20ver_01/README.md) |
 | **ver_02** | Cần đo theo khoảng cách, quét kích thước tải hoặc theo dõi heap nội | [Bộ ba bài đo mở rộng](test/test%20ver_02/README.md) |
 
+### Chuẩn bị trước khi chạy
+
+Từ gốc repo trong ESP-IDF PowerShell, đóng Serial Monitor trên cả hai bo và tạo khóa lab theo bước chuẩn bị ở trên. Nếu đổi bo, cập nhật `peer_addr` trong firmware của bộ kiểm thử đang dùng.
+
+- **ver_01** · [Ground Station](test/test%20ver_01/firmware/ground_station/main/ground_station.c) · [UAV Simulator](test/test%20ver_01/firmware/uav_simulator/main/uav_simulator.c)
+- **ver_02** · [Ground Station](test/test%20ver_02/firmware/gs/main/ground_station.c) · [UAV Simulator](test/test%20ver_02/firmware/uav/main/uav_simulator.c)
+
+Nếu môi trường ESP-IDF thiếu thư viện báo cáo hoặc serial, cài bằng chính Python của môi trường đó.
+
+```powershell
+$idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
+& $idfPython -m pip install matplotlib pyserial
+```
+
+Các lệnh bên dưới sẽ build và nạp firmware kiểm thử. Sau lượt chạy, [nạp lại firmware demo](#nạp-và-kiểm-tra-truyền-nhận) cho cả hai bo để trở về chế độ truyền nhận thường.
+
 ### Chạy cả bốn bài ver_01
 
-Đóng Serial Monitor trên cả hai bo. Từ gốc repo trong ESP-IDF PowerShell, chạy:
+Dùng cả hai bo cho lượt chạy đầy đủ. Bài 1 đo truyền nhận qua ESP-NOW. Bài 2–4 kiểm tra xử lý khung trên Ground Station.
 
-~~~powershell
+```powershell
 $idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
 & $idfPython '.\test\test ver_01\run_test.py' --gs-port COM11 --uav-port COM7
-~~~
+```
 
-Bỏ tùy chọn `--case` để runner chạy lần lượt cả bốn bài. Sau lượt chạy, xem trạng thái từng bài trong `test/test ver_01/build/results/run_XX/suite_summary.json`.
+Bỏ tùy chọn `--case` để chạy cả bốn bài. Thêm `--manual-reset` nếu cần nhấn nút reset theo lời nhắc. Xem trạng thái từng bài trong `test/test ver_01/build/results/run_XX/suite_summary.json` và biểu đồ trong `doct/test ver_01/run_XX/`.
 
 ### Chạy bài đo ver_02
 
-Ví dụ chạy bài đo tại **5 m** từ gốc repo trong ESP-IDF PowerShell, sau khi đóng hai monitor.
+Ví dụ dưới đây chạy bài đo tại **5 m**. Chờ lời nhắc, nhấn reset trên UAV rồi trên Ground Station khi hai bo đã ở đúng vị trí.
 
 ```powershell
 $idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
 & $idfPython '.\test\test ver_02\run_test.py' distance --meters 5 --gs-port COM11 --uav-port COM7
 ```
 
-Bộ đo mở rộng lưu báo cáo trong `doct/test ver_02/run_XX/`. Sau lượt đo, nạp lại firmware demo cho cả hai bo để quay về chế độ truyền nhận thường.
+Mở `distance.md` trong `doct/test ver_02/run_XX/` để xem báo cáo của lượt đo.
 
 ## 📁 Cấu trúc repo
 
