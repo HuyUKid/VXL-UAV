@@ -1,17 +1,60 @@
-# VXL-UAV · Truyền nhận ESP-NOW
+# 📡 UAV Secure Link — Truyền lệnh UAV qua ESP-NOW
 
-Ground Station gửi lệnh cho UAV Simulator qua ESP-NOW. UAV trả echo để Ground Station đo thời gian khứ hồi (RTT).
+> **UAV-02** là đồ án truyền lệnh giữa **Ground Station (ESP32-S3)** và **UAV Simulator (ESP32)**. Hai bo giao tiếp qua ESP-NOW, dùng AES-128-GCM ở tầng ứng dụng cho khung lệnh. Bo mô phỏng gửi phản hồi để trạm mặt đất đo độ trễ khứ hồi (RTT).
 
-| Bo | Firmware | Cổng ví dụ |
-| --- | --- | --- |
-| Ground Station · ESP32-S3 | `ground_station` | COM11 |
-| UAV Simulator · ESP32 | `uav_simulator` | COM7 |
+Repo chứa firmware cho hai bo, thành phần giao thức dùng chung và hai bộ kiểm thử, đo đạc. **UAV Simulator** là bo nhận trên bàn thử, dùng để kiểm tra đường truyền và xử lý gói tin. [Báo cáo UAV-02](https://docs.google.com/document/d/19awJ8jSkJFBb2iOr9Ij_dip3ZQZdsDM7zHOqCdTgjJA/edit?tab=t.k511w28uexhj#heading=h.ezgkgupv4u0m)
 
-## Chuẩn bị
+---
 
-Cài **ESP-IDF 5.4.5** và mở **ESP-IDF PowerShell 5.4.5**. Nếu dùng terminal VS Code, kích hoạt ESP-IDF trong từng terminal rồi chạy `idf.py --version` để kiểm tra. Bắt đầu ở thư mục gốc dự án.
+## ✨ Điểm nổi bật
 
-Đổi cổng COM và địa chỉ MAC peer nếu dùng cặp bo khác. Mỗi cặp firmware dùng chung khóa 16 byte trong `secure_proto/link_key.local.h`. Nếu chưa có file khóa, tạo một lần bằng lệnh sau:
+- **Liên kết trực tiếp giữa hai bo.** Firmware đăng ký địa chỉ MAC của bo bên kia và dùng cùng kênh Wi-Fi cho ESP-NOW.
+- **Khung lệnh xác thực ở tầng ứng dụng.** Thành phần `secure_proto` dùng mbedTLS cho AES-128-GCM và CRC-16 để phát hiện lỗi khung.
+- **Đo trên phần cứng.** Ground Station đo RTT qua gói phản hồi. Bộ đo mở rộng thu thêm RSSI, tỉ lệ thiếu phản hồi, kích thước khung và heap nội.
+- **Tự động hóa thu dữ liệu.** Script Python điều phối lượt đo qua cổng serial và xuất log, bảng số liệu hoặc biểu đồ theo từng bài.
+
+## 🧭 Kiến trúc
+
+```text
+Ground Station (ESP32-S3)                     UAV Simulator (ESP32)
+  Tạo lệnh                                      Kiểm tra và mở khung
+  Đóng khung với secure_proto ── ESP-NOW ────►  Xử lý tải thử nghiệm
+  Ghi RTT và trạng thái       ◄── ESP-NOW ────  Trả echo theo số thứ tự
+```
+
+| Thành phần | Vai trò |
+| --- | --- |
+| **Ground Station** | Quản lý phiên gửi, tạo số thứ tự, gửi lệnh và ghép phản hồi với gói đã phát để tính RTT. |
+| **UAV Simulator** | Nhận khung, kiểm tra định dạng và xác thực nội dung lệnh, rồi phản hồi khi xử lý thành công. |
+| **`secure_proto`** | Định nghĩa khung và dùng mbedTLS cho mã hóa, xác thực và giải mã ở hai đầu. |
+| **Máy tính thu log** | Nạp firmware qua USB, đọc serial và chạy script cho từng bộ đo. |
+
+Firmware demo trên `main` gửi tải thử nghiệm **4 byte**. Các bộ đo dùng firmware và kịch bản riêng. Báo cáo trình bày cấu hình đo mở rộng, gồm phép so sánh triển khai AES và đo theo cự ly. RTT là thời gian **khứ hồi** và chỉ thống kê trên các gói có echo.
+
+## 🧰 Phần cứng và công cụ
+
+| Thành phần | Cấu hình |
+| --- | --- |
+| Ground Station | ESP32-S3, dự án ESP-IDF tại `ground_station/`, cổng ví dụ **COM11** |
+| UAV Simulator | ESP32, dự án ESP-IDF tại `uav_simulator/`, cổng ví dụ **COM7** |
+| Đường vô tuyến | ESP-NOW 2,4 GHz, mặc định kênh 1 trong firmware demo |
+| Build và nạp | ESP-IDF **5.4.5**, `idf.py`, hai cáp USB có truyền dữ liệu |
+| Tổng hợp phép đo | Python trong môi trường ESP-IDF, pyserial và Matplotlib |
+
+## 🛠️ Build và chạy demo
+
+### Chuẩn bị
+
+Mở ESP-IDF PowerShell 5.4.5, kiểm tra bằng `idf.py --version` rồi clone repo.
+
+```powershell
+git clone https://github.com/HuyUKid/uav-secure-link.git
+Set-Location uav-secure-link
+```
+
+- Kiểm tra cổng COM trong Device Manager. Thay các cổng ví dụ bằng cổng của hai bo đang dùng.
+- Nếu đổi bo, cập nhật MAC máy bên kia trong [firmware Ground Station](ground_station/main/ground_station.c) và [firmware UAV Simulator](uav_simulator/main/uav_simulator.c).
+- Tạo khóa lab dùng chung một lần từ gốc repo. Hai firmware đọc cùng tệp cục bộ `secure_proto/link_key.local.h`, đã được loại khỏi Git.
 
 ```powershell
 if (!(Test-Path -LiteralPath 'secure_proto/link_key.local.h')) {
@@ -19,50 +62,45 @@ if (!(Test-Path -LiteralPath 'secure_proto/link_key.local.h')) {
 }
 ```
 
+### Nạp và kiểm tra truyền nhận
 
-## Chạy truyền nhận giữa hai bo
+1. Trong terminal ESP-IDF thứ nhất, chạy từ gốc repo để build và nạp UAV Simulator. Chờ log `RX_READY`.
 
-Trong terminal UAV đã kích hoạt ESP-IDF, chạy lệnh sau từ thư mục gốc rồi chờ log `RX_READY`:
+   ```powershell
+   idf.py -C uav_simulator -p COM7 build flash monitor
+   ```
 
-```powershell
-Set-Location uav_simulator
-idf.py -p COM7 flash monitor
-```
+2. Trong terminal ESP-IDF thứ hai, chạy từ gốc repo để build và nạp Ground Station.
 
-Trong terminal GS đã kích hoạt ESP-IDF, chạy từ thư mục gốc:
+   ```powershell
+   idf.py -C ground_station -p COM11 build flash monitor
+   ```
 
-```powershell
-Set-Location ground_station
-idf.py -p COM11 flash monitor
-```
+Khi truyền nhận thành công, UAV in tải thử nghiệm và Ground Station in `SEQ #… | RTT = … us`. Thoát monitor bằng **Ctrl+]** để nhả cổng COM trước khi chạy script đo.
 
-GS in `SEQ #… | RTT = … us`. UAV in payload `11 22 33 44` và kết quả echo.
+## 🧪 Kiểm thử và đo đạc
 
-Hai firmware chính giữ mã đo kích thước khung, thời gian đóng gói/xử lý và callback/RSSI. GS cũng giữ chế độ quét giới hạn cho nhiệm vụ 3. Bộ đo và xuất ảnh mở rộng nằm trong `test/test ver_02`.
+| Bộ | Dùng khi | Hướng dẫn |
+| --- | --- | --- |
+| **ver_01** | Cần kiểm tra truyền nhận bình thường và hành vi từ chối khung không hợp lệ | [Bộ bốn bài kiểm thử](test/test%20ver_01/README.md) |
+| **ver_02** | Cần đo theo khoảng cách, quét kích thước tải hoặc theo dõi heap nội | [Bộ ba bài đo mở rộng](test/test%20ver_02/README.md) |
 
-## Chạy bộ 4 bài kiểm thử
-
-Thoát hai monitor bằng **Ctrl+]** để nhả cổng COM. Trong terminal đã kích hoạt ESP-IDF, quay về thư mục gốc dự án rồi chạy:
-
-```powershell
-$idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
-& $idfPython '.\test\test ver_01\run_test.py' --gs-port COM11 --uav-port COM7
-```
-
-Nếu thiếu Matplotlib, chạy `& $idfPython -m pip install matplotlib`. Ảnh được tạo khi chạy trong `doct/test ver_01/run_XX/`. Xem [cách chạy từng bài và đọc kết quả](test/test%20ver_01/README.md). Để quay lại chế độ truyền nhận thường, nạp lại firmware thường cho cả hai bo.
-
-## Chạy bộ đo mở rộng
-
-Từ thư mục gốc trong terminal ESP-IDF, đóng các monitor đang giữ COM7 và COM11. Chọn bài cần chạy.
+Ví dụ chạy bài đo tại **5 m** từ gốc repo trong ESP-IDF PowerShell, sau khi đóng hai monitor.
 
 ```powershell
 $idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
-& $idfPython '.\test\test ver_02\run_test.py' distance --meters 5
-& $idfPython '.\test\test ver_02\run_test.py' distance --all-meters
-& $idfPython '.\test\test ver_02\run_test.py' sweep
-& $idfPython '.\test\test ver_02\run_test.py' ram
+& $idfPython '.\test\test ver_02\run_test.py' distance --meters 5 --gs-port COM11 --uav-port COM7
 ```
 
-`--meters` đo một mốc. `--all-meters` nạp một lần rồi đo 5, 10, 20, 40, 60, 80 và 100 m. Sau mỗi lần đổi vị trí, nhấn RST trên GS khi tool nhắc. Terminal hiển thị tiến trình. Thêm `--verbose` để xem toàn bộ log serial.
+Bộ đo mở rộng lưu báo cáo trong `doct/test ver_02/run_XX/`. Sau lượt đo, nạp lại firmware demo cho cả hai bo để quay về chế độ truyền nhận thường.
 
-Mỗi lần chạy lệnh tạo một `doct/test ver_02/run_XX/`. Với `--all-meters`, cả dãy dùng chung thư mục lượt chạy, có log riêng từng mốc và một báo cáo tổng. Xem [cách đo và đọc từng báo cáo](test/test%20ver_02/README.md).
+## 📁 Cấu trúc repo
+
+```text
+ground_station/          Firmware trạm mặt đất và mã thu số liệu
+uav_simulator/           Firmware nút nhận mô phỏng và trả echo
+secure_proto/            Định dạng khung và tích hợp mbedTLS dùng chung
+test/
+├── test ver_01/         Kiểm thử truyền nhận và xử lý khung
+└── test ver_02/         Đo khoảng cách, quét kích thước tải và RAM
+```
