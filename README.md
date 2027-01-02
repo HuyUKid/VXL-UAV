@@ -19,7 +19,6 @@ if (!(Test-Path -LiteralPath 'secure_proto/link_key.local.h')) {
 }
 ```
 
-Các lệnh bên dưới dành cho bản Week 8 có thư mục `secure_proto` và `test ver_01`.
 
 ## Chạy truyền nhận giữa hai bo
 
@@ -39,6 +38,8 @@ idf.py -p COM11 flash monitor
 
 GS in `SEQ #… | RTT = … us`. UAV in payload `11 22 33 44` và kết quả echo.
 
+Hai firmware chính giữ mã đo kích thước khung, thời gian đóng gói/xử lý và callback/RSSI. GS cũng giữ chế độ quét giới hạn cho nhiệm vụ 3. Bộ đo và xuất ảnh mở rộng nằm trong `test ver_02`.
+
 ## Chạy bộ 4 bài kiểm thử
 
 Thoát hai monitor bằng **Ctrl+]** để nhả cổng COM. Trong terminal đã kích hoạt ESP-IDF, quay về thư mục gốc dự án rồi chạy:
@@ -48,4 +49,20 @@ $idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
 & $idfPython '.\test ver_01\run_test.py' --gs-port COM11 --uav-port COM7
 ```
 
-Nếu thiếu Matplotlib, chạy `& $idfPython -m pip install matplotlib`. Ảnh được tạo khi chạy trong `doct/run_XX/`. Xem [cách chạy từng bài và đọc kết quả](test%20ver_01/README.md). Để quay lại chế độ truyền nhận thường, nạp lại firmware thường cho cả hai bo.
+Nếu thiếu Matplotlib, chạy `& $idfPython -m pip install matplotlib`. Ảnh được tạo khi chạy trong `doct/test ver_01/run_XX/`. Xem [cách chạy từng bài và đọc kết quả](test%20ver_01/README.md). Để quay lại chế độ truyền nhận thường, nạp lại firmware thường cho cả hai bo.
+
+## Chạy bộ đo mở rộng
+
+Từ thư mục gốc trong terminal ESP-IDF, đóng các monitor đang giữ COM7 và COM11. Chọn bài cần chạy.
+
+```powershell
+$idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
+& $idfPython '.\test ver_02\run_test.py' distance --meters 5
+& $idfPython '.\test ver_02\run_test.py' distance --all-meters
+& $idfPython '.\test ver_02\run_test.py' sweep
+& $idfPython '.\test ver_02\run_test.py' ram
+```
+
+`--meters` đo một mốc. `--all-meters` nạp một lần rồi đo 5, 10, 20, 40, 60, 80 và 100 m. Sau mỗi lần đổi vị trí, nhấn RST trên GS khi tool nhắc. Terminal hiển thị tiến trình. Thêm `--verbose` để xem toàn bộ log serial.
+
+Mỗi lần chạy lệnh tạo một `doct/test ver_02/run_XX/`. Với `--all-meters`, cả dãy dùng chung thư mục lượt chạy, có log riêng từng mốc và một báo cáo tổng. Xem [cách đo và đọc từng báo cáo](test%20ver_02/README.md).

@@ -1,5 +1,9 @@
 idf_component_register(
-    SRCS "main.c" "payload_source.c" "gs_led.c"
+    SRCS
+        "ground_station.c"
+        "gs_link.c"
+        "gs_session.c"
+        "gs_benchmark.c"
     INCLUDE_DIRS "."
-    REQUIRES secure_proto nvs_flash esp_wifi esp_netif esp_event esp_timer esp_driver_rmt
+    PRIV_REQUIRES secure_proto nvs_flash esp_event esp_hw_support esp_netif esp_wifi esp_timer mbedtls
 )
