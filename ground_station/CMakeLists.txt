@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
-# Dung chung thu muc components voi project uav_simulator
-set(EXTRA_COMPONENT_DIRS "../components")
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../secure_proto")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
 project(ground_station)
